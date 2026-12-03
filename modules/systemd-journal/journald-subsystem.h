@@ -93,6 +93,7 @@ VISIBILITY_HIDDEN extern int (*sd_journal_seek_head)(sd_journal *j);
 VISIBILITY_HIDDEN extern int (*sd_journal_seek_tail)(sd_journal *j);
 VISIBILITY_HIDDEN extern int (*sd_journal_get_cursor)(sd_journal *j, char **cursor);
 VISIBILITY_HIDDEN extern int (*sd_journal_next)(sd_journal *j);
+VISIBILITY_HIDDEN extern int (*sd_journal_previous)(sd_journal *j);
 VISIBILITY_HIDDEN extern void (*sd_journal_restart_data)(sd_journal *j);
 VISIBILITY_HIDDEN extern int (*sd_journal_enumerate_data)(sd_journal *j, const void **data, size_t *length);
 VISIBILITY_HIDDEN extern int (*sd_journal_seek_cursor)(sd_journal *j, const char *cursor);
