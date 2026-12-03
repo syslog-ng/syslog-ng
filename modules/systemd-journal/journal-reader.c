@@ -408,14 +408,15 @@ _skip_old_records(JournalReader *self)
 {
   if (!_seek_to_tail(self))
     return FALSE;
-  int rc = sd_journal_next(self->journal);
+  /* Anchor on the last old entry; the next forward step reads only new entries. */
+  gint rc = sd_journal_previous(self->journal);
   if (rc < 0)
     {
-      msg_error("systemd-journal: Error skipping old records, sd_journal_next() failed after sd_journal_seek_tail()",
+      msg_error("systemd-journal: Error skipping old records, sd_journal_previous() failed after sd_journal_seek_tail()",
                 evt_tag_errno("error", -rc));
       return FALSE;
     }
-  return TRUE;
+  return rc > 0 || _seek_to_head(self);
 }
 
 static gboolean
