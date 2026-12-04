@@ -270,6 +270,40 @@ Test(syslog_format, rfc5424_error_invalid_timestamp)
   log_msg_unref(msg);
 }
 
+Test(syslog_format, rfc3164_error_impossible_timestamp)
+{
+  /* Nov 31 and minute 99 do not exist, this must not be rolled over to Dec 1 */
+  const gchar *data = "<13>2025-11-31T14:99:16.000000+01:00 localhost prog[11]: message";
+  gsize data_length = strlen(data);
+
+  LogMessage *msg = log_msg_new_empty();
+
+  gsize problem_position;
+  cr_assert(syslog_format_handler(&parse_options, msg, (const guchar *) data, data_length, &problem_position));
+  cr_assert_eq(msg->timestamps[LM_TS_STAMP].ut_sec, msg->timestamps[LM_TS_RECVD].ut_sec);
+  assert_log_message_value_by_name(msg, "MSGFORMAT", "rfc3164");
+  assert_log_message_has_tag(msg, "syslog.missing_timestamp");
+  assert_log_message_has_tag(msg, "syslog.rfc3164_missing_header");
+
+  log_msg_unref(msg);
+}
+
+Test(syslog_format, rfc5424_error_impossible_timestamp)
+{
+  const gchar *data = "<189>1 2025-11-31T14:59:16+01:00 host program pid msgid [foo bar=baz] message";
+  gsize data_length = strlen(data);
+
+  parse_options.flags |= LP_SYSLOG_PROTOCOL;
+  LogMessage *msg = log_msg_new_empty();
+
+  gsize problem_position;
+  cr_assert_not(syslog_format_handler(&parse_options, msg, (const guchar *) data, data_length, &problem_position));
+  assert_log_message_value_by_name(msg, "MSGFORMAT", "");
+  assert_log_message_has_tag(msg, "syslog.missing_timestamp");
+
+  log_msg_unref(msg);
+}
+
 Test(syslog_format, rfc5424_error_invalid_sdata)
 {
   const gchar *data = "<189>1 2024-09-16T11:22:33+02:00 host program pid msgid [foo bar=baz message";
