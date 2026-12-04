@@ -331,6 +331,47 @@ scan_linksys_timestamp(const gchar **buf, gint *left, WallClockTime *wct)
 }
 
 /*******************************************************************************
+ * Range check of the scanned fields
+ *******************************************************************************/
+
+static gboolean
+__is_leap_year(gint year)
+{
+  return (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+}
+
+static gint
+__days_in_month(gint tm_year, gint tm_mon)
+{
+  static const gint days_in_month[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+
+  if (tm_mon == 1 && __is_leap_year(tm_year + 1900))
+    return 29;
+  return days_in_month[tm_mon];
+}
+
+/* Reject dates and times that do not exist (e.g. Nov 31 or 14:99), instead
+ * of letting mktime() roll them over into a different timestamp. */
+static gboolean
+__validate_wall_clock_time(WallClockTime *wct)
+{
+  if (wct->wct_mon < 0 || wct->wct_mon > 11 ||
+      wct->wct_mday < 1 || wct->wct_mday > __days_in_month(wct->wct_year, wct->wct_mon) ||
+      wct->wct_hour < 0 || wct->wct_hour > 23 ||
+      wct->wct_min < 0 || wct->wct_min > 59 ||
+      wct->wct_sec < 0 || wct->wct_sec > 60)
+    return FALSE;
+
+  /* Accept a leap second (23:59:60), but count it as :59. mktime() would
+   * carry it over into the next minute, and at hh:59:60 also into the next
+   * hour, which the timezone conversion then takes for a DST change. */
+  if (wct->wct_sec == 60)
+    wct->wct_sec = 59;
+
+  return TRUE;
+}
+
+/*******************************************************************************
  * Parse ISO timestamp
  *******************************************************************************/
 
@@ -421,7 +462,8 @@ __parse_iso_stamp(WallClockTime *wct, const guchar **data, gint *length)
   /* RFC3339 timestamp, expected format: YYYY-MM-DDTHH:MM:SS[.frac]<+/->ZZ:ZZ */
   const guchar *src = *data;
 
-  if (!scan_iso_timestamp((const gchar **) &src, length, wct))
+  if (!scan_iso_timestamp((const gchar **) &src, length, wct) ||
+      !__validate_wall_clock_time(wct))
     {
       return FALSE;
     }
@@ -488,6 +530,11 @@ __parse_bsd_timestamp(const guchar **data, gint *length, WallClockTime *wct)
     {
       return FALSE;
     }
+
+  /* checked after the year is known, so that Feb 29 can be validated */
+  if (!__validate_wall_clock_time(wct))
+    return FALSE;
+
   *data = src;
   *length = left;
   return TRUE;
