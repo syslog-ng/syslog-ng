@@ -416,6 +416,64 @@ Test(parse_timestamp, rfc5424_timestamps)
   _expect_rfc5424_timestamp_eq("2017-06-14T23:57:27Z", "2017-06-14T23:57:27.000+00:00");
 }
 
+Test(parse_timestamp, impossible_dates_and_times_are_rejected)
+{
+  /* the timestamp from #5640, used to become Dec 1 */
+  _expect_rfc3164_fails("2025-11-31T14:99:16.000000+01:00", -1);
+  _expect_rfc5424_fails("2025-11-31T14:99:16.000000+01:00", -1);
+
+  _expect_rfc5424_fails("2025-00-10T10:00:00Z", -1);
+  _expect_rfc5424_fails("2025-13-10T10:00:00Z", -1);
+  _expect_rfc5424_fails("2025-01-00T10:00:00Z", -1);
+  _expect_rfc5424_fails("2025-01-32T10:00:00Z", -1);
+  _expect_rfc5424_fails("2025-04-31T10:00:00Z", -1);
+  _expect_rfc5424_fails("2025-02-29T10:00:00Z", -1);
+  _expect_rfc5424_fails("1900-02-29T10:00:00Z", -1);
+  _expect_rfc5424_fails("2025-01-10T24:00:00Z", -1);
+  _expect_rfc5424_fails("2025-01-10T10:60:00Z", -1);
+  _expect_rfc5424_fails("2025-01-10T10:00:61Z", -1);
+
+  /* BSD, the year is guessed from the current date (2017) */
+  _expect_rfc3164_fails("Nov 31 10:00:00", -1);
+  _expect_rfc3164_fails("Feb 29 10:00:00", -1);
+  _expect_rfc3164_fails("Dec 32 10:00:00", -1);
+  _expect_rfc3164_fails("Dec  0 10:00:00", -1);
+  _expect_rfc3164_fails("Dec  3 24:00:00", -1);
+  _expect_rfc3164_fails("Dec  3 10:60:00", -1);
+  _expect_rfc3164_fails("Dec  3 10:00:61", -1);
+
+  /* PIX/ASA and LinkSys, with the year */
+  _expect_rfc3164_fails("Feb 29 2023 10:00:00:", -1);
+  _expect_rfc3164_fails("Apr 31 2024 10:00:00 ", -1);
+  _expect_rfc3164_fails("Feb 29 10:00:00 2023 ", -1);
+  _expect_rfc3164_fails("Apr 31 10:00:00 2024 ", -1);
+}
+
+Test(parse_timestamp, dates_and_times_at_the_end_of_their_range_are_accepted)
+{
+  _expect_rfc5424_timestamp_eq("2024-02-29T10:00:00Z", "2024-02-29T10:00:00.000+00:00");
+  _expect_rfc5424_timestamp_eq("2000-02-29T10:00:00Z", "2000-02-29T10:00:00.000+00:00");
+  _expect_rfc5424_timestamp_eq("2025-04-30T23:59:59Z", "2025-04-30T23:59:59.000+00:00");
+  _expect_rfc5424_timestamp_eq("2025-12-31T00:00:00Z", "2025-12-31T00:00:00.000+00:00");
+
+  _expect_rfc3164_timestamp_eq("Feb 29 2024 10:00:00:", "2024-02-29T10:00:00.000+01:00");
+  _expect_rfc3164_timestamp_eq("Feb 29 10:00:00 2024 ", "2024-02-29T10:00:00.000+01:00");
+}
+
+Test(parse_timestamp, bsd_feb_29_is_accepted_in_a_leap_year)
+{
+  /* Mar  1 12:00:00 CET 2024 */
+  fake_time(1709290800);
+
+  _expect_rfc3164_timestamp_eq("Feb 29 10:00:00", "2024-02-29T10:00:00.000+01:00");
+}
+
+Test(parse_timestamp, leap_second_is_counted_as_the_last_second_of_its_minute)
+{
+  _expect_rfc5424_timestamp_eq("2016-12-31T23:59:60Z", "2016-12-31T23:59:59.000+00:00");
+  _expect_rfc3164_timestamp_eq("Dec 31 23:59:60", "2017-12-31T23:59:59.000+01:00");
+}
+
 Test(parse_timestamp, rfc3164_performance)
 {
   const gchar *ts = "Dec 14 05:27:22";
