@@ -16,6 +16,7 @@
 
 EL_FC=
 EL_TE=
+OS_FAMILY=
 OS_VERSION=
 INSTALL_PATH="/opt/syslog-ng"
 # RHEL8 note: ports 10514/tcp, 10514/udp, 20514/tcp and 20514/udp have been
@@ -93,23 +94,34 @@ extract_version_string() {
 
 
 detect_os_version() {
-	echo "Detecting RHEL/CentOS/Oracle Linux version..."
-	if [ -x "/usr/bin/lsb_release" ]; then
-		if lsb_release -d | grep -qE "Description:[[:space:]]+(CentOS|Red Hat Enterprise|Oracle|Enterprise Linux Enterprise)( Linux)?( Server)? release"; then
-			OS_VERSION=$( lsb_release -r | cut -f 2 )
-		else
-			echo "You don't seem to be running a supported Linux distribution!" >&2
-			exit 250
-		fi
-	else
-		# The package redhat-lsb-core is most likely not installed...
-		if [ -f "/etc/redhat-release" ]; then
-			OS_VERSION=$( extract_version_string < "/etc/redhat-release" )
-		else
-			echo "You don't seem to be running a supported OS!" >&2
-			exit 250
+	local release_info
+	if [ -r /etc/os-release ]; then
+		release_info=$(
+			unset ID VERSION_ID
+			. /etc/os-release && printf '%s %s\n' "${ID:-unknown}" "${VERSION_ID:-unknown}"
+		)
+		read -r OS_FAMILY OS_VERSION <<<"${release_info}"
+		case "${OS_FAMILY}" in
+			rhel|centos|ol|rocky)
+				if [[ "${OS_VERSION}" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
+					return
+				fi
+				;;
+		esac
+		echo "Unsupported Linux distribution or version: ${OS_FAMILY} ${OS_VERSION}" >&2
+		exit 250
+	fi
+
+	# Older EL releases may not provide os-release.
+	if [ -r /etc/redhat-release ]; then
+		OS_VERSION=$( extract_version_string < /etc/redhat-release )
+		if [ -n "${OS_VERSION}" ]; then
+			OS_FAMILY=el
+			return
 		fi
 	fi
+	echo "Unable to identify a supported Linux distribution." >&2
+	exit 250
 }
 
 
@@ -130,7 +142,7 @@ omit_allowed_ports() {
 
 
 setup_vars() {
-	echo "Detected RHEL/CentOS/Oracle Linux ${OS_VERSION}."
+	echo "Detected ${OS_FAMILY} ${OS_VERSION}."
 	case "${OS_VERSION}" in
 		5.*)
 			
@@ -151,21 +163,21 @@ setup_vars() {
 				omit_allowed_ports
 			fi
 			;;
-		7.*)
+		7|7.*)
 			EL_FC="syslog_ng.el789.fc.in"
 			EL_TE="syslog_ng.el7.te.in"
 			
 			# 601/tcp and 601/udp are allowed by default on RHEL7, so there is no need to enable them
 			omit_allowed_ports
 			;;
-		8.*)
+		8|8.*)
 			EL_FC="syslog_ng.el789.fc.in"
 			EL_TE="syslog_ng.el8.te.in"
 
 			# 601/tcp and 601/udp are allowed by default on RHEL8, so there is no need to enable them
 			omit_allowed_ports
 			;;
-		9.*)
+		9|9.*)
 			EL_FC="syslog_ng.el789.fc.in"
 			EL_TE="syslog_ng.el9.te.in"
 
