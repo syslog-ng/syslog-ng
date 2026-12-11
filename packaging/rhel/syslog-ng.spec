@@ -1,5 +1,5 @@
 Name: syslog-ng
-Version: 4.13.0
+Version: 4.13.1
 Release: 2%{?dist}
 Summary: Next-generation syslog server
 
@@ -789,6 +789,9 @@ fi
 
 
 %changelog
+* Fri Dec 11 2026 github-actions <41898282+github-actions@users.noreply.github.com> - 4.13.1-1
+- updated to 4.13.1
+
 * Mon Nov 16 2026 github-actions <41898282+github-actions@users.noreply.github.com> - 4.13.0-1
 - updated to 4.13.0
 
