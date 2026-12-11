@@ -129,6 +129,36 @@ Test(systemd_journal, test_journald_helper)
   _deinit_cfg(persist_file);
 }
 
+static void
+_assert_reading_starts_at_first_new_record(gboolean with_old_record)
+{
+  JournalReader reader = {0};
+  cr_assert_eq(sd_journal_open(&reader.journal, 0), 0);
+  if (with_old_record)
+    mock_journal_add_entry(mock_entry_new("old"));
+
+  cr_assert(_skip_old_records(&reader));
+  cr_assert_eq(sd_journal_next(reader.journal), 0);
+  mock_journal_add_entry(mock_entry_new("new"));
+  cr_assert_eq(sd_journal_next(reader.journal), 1);
+  gchar *cursor = NULL;
+  cr_assert_eq(sd_journal_get_cursor(reader.journal, &cursor), 0);
+  cr_assert_str_eq(cursor, "new");
+  g_free(cursor);
+  sd_journal_close(reader.journal);
+  mock_journal_free();
+}
+
+Test(systemd_journal, test_skip_old_records_in_nonempty_journal)
+{
+  _assert_reading_starts_at_first_new_record(TRUE);
+}
+
+Test(systemd_journal, test_skip_old_records_in_empty_journal)
+{
+  _assert_reading_starts_at_first_new_record(FALSE);
+}
+
 MockEntry *
 __create_real_entry(gchar *cursor_name)
 {

@@ -61,7 +61,9 @@ __test_seeks(sd_journal *journald)
   result = sd_journal_seek_tail(journald);
   cr_assert_eq(result, 0, "%s", "Can't seek in journald mock");
   result = sd_journal_next(journald);
-  cr_assert_eq(result, 1, "%s", "Bad next step result");
+  cr_assert_eq(result, 0, "%s", "Forward from the tail should not yield an entry");
+  result = sd_journal_previous(journald);
+  cr_assert_eq(result, 1, "%s", "Bad previous step result");
   result = sd_journal_next(journald);
   cr_assert_eq(result, 0, "%s", "Bad next step result");
 }
