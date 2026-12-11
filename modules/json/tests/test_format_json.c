@@ -1,4 +1,5 @@
 /*
+ * Copyright (c) 2026 Akos Zalavary <akos.zalavary@logiqum.com>
  * Copyright (c) 2011-2018 Balabit
  * Copyright (c) 2011-2013 Gergely Nagy <algernon@balabit.hu>
  *
@@ -156,6 +157,15 @@ Test(format_json, test_format_json_with_type_hints)
   assert_template_format("$(format-json b=literal($(format-json subkey=bar)))",
                          "{\"b\":{\"subkey\":\"bar\"}}");
 
+}
+
+Test(format_json, test_format_json_non_finite_doubles_are_strings)
+{
+  /* RFC8259 has no infinity and no NaN: a bare inf or nan is not JSON */
+  assert_template_format("$(format-json a=double(inf) b=double(-inf) c=double(nan) d=double(infinity) e=double(1.5) f=double(-0))",
+                         "{\"f\":-0,\"e\":1.5,\"d\":\"inf\",\"c\":\"nan\",\"b\":\"-inf\",\"a\":\"inf\"}");
+  assert_template_format("$(format-flat-json a=double(inf) c=double(nan))",
+                         "{\"c\":\"nan\",\"a\":\"inf\"}");
 }
 
 Test(format_json, test_v3x_value_pairs_yields_string_values)

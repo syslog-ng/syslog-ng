@@ -1,4 +1,5 @@
 /*
+ * Copyright (c) 2026 Akos Zalavary <akos.zalavary@logiqum.com>
  * Copyright (c) 2011-2014 Balabit
  * Copyright (c) 2011 Balint Kovacs <blint@balabit.hu>
  * Copyright (c) 2011-2014 Gergely Nagy <algernon@balabit.hu>
@@ -33,6 +34,8 @@
 #include "scanner/list-scanner/list-scanner.h"
 #include "scratch-buffers.h"
 #include "str-format.h"
+
+#include <math.h>
 
 typedef struct _TFJsonState
 {
@@ -298,13 +301,14 @@ tf_json_append_list(const gchar *name, const gchar *value, gsize value_len,
   g_string_append_c(state->buffer, ']');
 }
 
-/* RFC8259 numbers: '+' sign, leading zeros are not allowed. */
+/* RFC8259 numbers: '+' sign, leading zeros are not allowed. It has no
+ * infinity and no NaN either: those are written as strings. */
 static inline void
 tf_json_append_double(const gchar *name, gdouble d, json_state_t *state)
 {
   gchar double_buf[G_ASCII_DTOSTR_BUF_SIZE];
   g_ascii_dtostr(double_buf, G_N_ELEMENTS(double_buf), d);
-  tf_json_append_value(name, double_buf, -1, state, FALSE);
+  tf_json_append_value(name, double_buf, -1, state, !isfinite(d));
 }
 
 static inline void
