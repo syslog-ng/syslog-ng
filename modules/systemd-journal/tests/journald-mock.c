@@ -106,6 +106,7 @@ struct _sd_journal_mock
   MockJournal *journal_contents;
   GList *current_pos;
   GList *next_element;
+  gboolean at_tail;
   gboolean opened;
 };
 
@@ -135,7 +136,7 @@ sd_journal_mock_journal_updated(sd_journal_mock *self)
     {
       fprintf(stderr, "JournaldMOCK: Can't write the pipe's fd: %s\n", strerror(errno));
     }
-  if (first_element && !self->next_element)
+  if (first_element && !self->next_element && !self->at_tail)
     {
       self->next_element = self->journal_contents->entries;
     }
@@ -176,6 +177,8 @@ MOCK_FUNC(sd_journal_seek_head)(sd_journal *s)
   sd_journal_mock *self = (sd_journal_mock *) s;
 
   g_assert(self->opened);
+  self->at_tail = FALSE;
+  self->current_pos = NULL;
   self->next_element = g_list_first(self->journal_contents->entries);
   return 0;
 }
@@ -186,8 +189,27 @@ MOCK_FUNC(sd_journal_seek_tail)(sd_journal *s)
   sd_journal_mock *self = (sd_journal_mock *) s;
 
   g_assert(self->opened);
-  self->next_element = g_list_last(self->journal_contents->entries);
+  self->at_tail = TRUE;
+  self->current_pos = NULL;
+  self->next_element = NULL;
   return 0;
+}
+
+MOCK_STATIC int
+MOCK_FUNC(sd_journal_previous)(sd_journal *s)
+{
+  sd_journal_mock *self = (sd_journal_mock *) s;
+
+  g_assert(self->opened);
+  /* The reader only steps backward to anchor at the tail. */
+  g_assert(self->at_tail);
+  GList *entry = g_list_last(self->journal_contents->entries);
+  if (!entry)
+    return 0;
+  self->at_tail = FALSE;
+  self->current_pos = entry;
+  self->next_element = entry->next;
+  return 1;
 }
 
 MOCK_STATIC int
@@ -207,10 +229,15 @@ MOCK_FUNC(sd_journal_next)(sd_journal *s)
   sd_journal_mock *self = (sd_journal_mock *) s;
 
   g_assert(self->opened);
-  self->current_pos = self->next_element;
-  if (self->current_pos)
+  if (self->at_tail)
+    return 0;
+  GList *next = self->next_element;
+  if (!next && self->current_pos)
+    next = self->current_pos->next;
+  if (next)
     {
-      self->next_element = self->current_pos->next;
+      self->current_pos = next;
+      self->next_element = next->next;
       return 1;
     }
   return 0;
@@ -260,6 +287,8 @@ MOCK_FUNC(sd_journal_seek_cursor)(sd_journal *s, const gchar *cursor)
   GList *found_element = g_list_find_custom(self->journal_contents->entries, cursor, _compare_mock_entries);
   if (found_element)
     {
+      self->at_tail = FALSE;
+      self->current_pos = NULL;
       self->next_element = found_element;
       return 0;
     }
@@ -337,6 +366,7 @@ int (*sd_journal_seek_head)(sd_journal *j) = _sd_journal_seek_head;
 int (*sd_journal_seek_tail)(sd_journal *j) = _sd_journal_seek_tail;
 int (*sd_journal_get_cursor)(sd_journal *j, char **cursor) = _sd_journal_get_cursor;
 int (*sd_journal_next)(sd_journal *j) = _sd_journal_next;
+int (*sd_journal_previous)(sd_journal *j) = _sd_journal_previous;
 void (*sd_journal_restart_data)(sd_journal *j) = _sd_journal_restart_data;
 int (*sd_journal_enumerate_data)(sd_journal *j, const void **data, size_t *length) = _sd_journal_enumerate_data;
 int (*sd_journal_seek_cursor)(sd_journal *j, const char *cursor) = _sd_journal_seek_cursor;

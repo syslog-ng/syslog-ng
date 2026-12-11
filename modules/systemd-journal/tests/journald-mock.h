@@ -31,5 +31,6 @@ typedef struct _MockEntry MockEntry;
 MockEntry *mock_entry_new(const char *cursor);
 void mock_entry_add_data(MockEntry *self, char *data);
 void mock_journal_add_entry(MockEntry *entry);
+void mock_journal_free(void);
 
 #endif /* JOURNALD_MOCK_H_ */

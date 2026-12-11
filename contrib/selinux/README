@@ -14,7 +14,9 @@ SELINUX SUPPORT FOR SYSLOG-NG
 
     Red Hat Enterprise Linux/CentOS/Oracle Linux 7
     Red Hat Enterprise Linux/CentOS/Oracle Linux 8
-    Red Hat Enterprise Linux/CentOS/Oracle Linux 9
+    Red Hat Enterprise Linux/CentOS/Oracle Linux/Rocky Linux 9
+    Red Hat Enterprise Linux/Oracle Linux/Rocky Linux 10
+    SUSE Linux Enterprise Server 16.0
 
 
 PRE-REQUISITES
@@ -37,6 +39,11 @@ PRE-REQUISITES
 
     # yum install policycoreutils policycoreutils-devel policycoreutils-python
       policycoreutils-python-utils selinux-policy-devel
+
+  On SLES 16.0 the helper uses the stock targeted logging policy. The
+  policy development Makefile (/usr/share/selinux/devel/Makefile) and make
+  must be available to build the module. The helper does not alter stock port
+  mappings on SLES.
 
   The SELinux policy is only checked/applied to the syslog-ng process if it is
   started by the init daemon or systemd (depending on the OS version).
