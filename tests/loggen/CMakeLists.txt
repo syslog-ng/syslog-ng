@@ -31,7 +31,7 @@ set_target_properties(loggen_helper PROPERTIES
     SOVERSION "0")
 install(TARGETS loggen_helper LIBRARY DESTINATION lib NAMELINK_SKIP)
 install(CODE "file(CREATE_LINK \"libloggen_helper-${LSNG_RELEASE}.so.0.0.0\"
-    \"\${CMAKE_INSTALL_PREFIX}/lib/libloggen_helper.so\" SYMBOLIC)")
+    \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/lib/libloggen_helper.so\" SYMBOLIC)")
 
 # ########### loggen_plugin common static lib for plugins #####
 
@@ -49,7 +49,7 @@ set_target_properties(loggen_plugin PROPERTIES
     SOVERSION "0")
 install(TARGETS loggen_plugin LIBRARY DESTINATION lib NAMELINK_SKIP)
 install(CODE "file(CREATE_LINK \"libloggen_plugin-${LSNG_RELEASE}.so.0.0.0\"
-    \"\${CMAKE_INSTALL_PREFIX}/lib/libloggen_plugin.so\" SYMBOLIC)")
+    \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/lib/libloggen_plugin.so\" SYMBOLIC)")
 
 # ########### loggen binary #################
 set(LOGGEN_SOURCE
