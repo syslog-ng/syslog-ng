@@ -95,6 +95,7 @@ struct _AFFileDestWriter
   GMutex lock;
   AFFileDestDriver *owner;
   gchar *filename;
+  gchar *symlink_as;
   gsize cached_filesize;
   LogWriter *writer;
   time_t last_msg_stamp;
@@ -142,7 +143,7 @@ _dw_reopen(AFFileDestWriter *self, LogProtoClient **p)
   msg_debug("Initializing destination file writer",
             evt_tag_str("template", self->owner->filename_template->template_str),
             evt_tag_str("filename", self->filename),
-            evt_tag_str("symlink_as", self->owner->symlink_as));
+            evt_tag_str("symlink_as", self->symlink_as));
 
   self->last_open_stamp = self->last_msg_stamp;
   if (self->owner->overwrite_if_older > 0 &&
@@ -158,8 +159,8 @@ _dw_reopen(AFFileDestWriter *self, LogProtoClient **p)
   FileOpenerResult open_result = file_opener_open_fd(self->owner->file_opener, self->filename, AFFILE_DIR_WRITE, &fd);
   if (open_result == FILE_OPENER_RESULT_SUCCESS)
     {
-      if (self->owner->symlink_as != NULL)
-        file_opener_symlink(self->owner->file_opener, self->owner->symlink_as, self->filename);
+      if (self->symlink_as != NULL)
+        file_opener_symlink(self->owner->file_opener, self->symlink_as, self->filename);
 
       LogTransport *transport = file_opener_construct_transport(self->owner->file_opener, fd);
 
@@ -467,6 +468,7 @@ affile_dw_free(LogPipe *s)
   g_mutex_clear(&self->lock);
   self->writer = NULL;
   g_free(self->filename);
+  g_free(self->symlink_as);
   log_pipe_unref(&self->owner->super.super.super);
   log_pipe_free_method(s);
 }
@@ -497,7 +499,7 @@ affile_dw_notify(LogPipe *s, gint notify_code, gpointer user_data)
 }
 
 static AFFileDestWriter *
-affile_dw_new(const gchar *filename, GlobalConfig *cfg)
+affile_dw_new(const gchar *filename, const gchar *symlink_as, GlobalConfig *cfg)
 {
   AFFileDestWriter *self = g_new0(AFFileDestWriter, 1);
 
@@ -512,6 +514,7 @@ affile_dw_new(const gchar *filename, GlobalConfig *cfg)
   /* we have to take care about freeing filename later.
      This avoids a move of the filename. */
   self->filename = g_strdup(filename);
+  self->symlink_as = g_strdup(symlink_as);
   g_mutex_init(&self->lock);
   return self;
 }
@@ -556,12 +559,12 @@ affile_dd_set_overwrite_if_older(LogDriver *s, gint overwrite_if_older)
 }
 
 void
-affile_dd_set_symlink_as(LogDriver *s, const gchar *symlink_as)
+affile_dd_set_symlink_as(LogDriver *s, LogTemplate *symlink_as)
 {
   AFFileDestDriver *self = (AFFileDestDriver *) s;
 
-  g_free(self->symlink_as);
-  self->symlink_as = g_strdup(symlink_as);
+  log_template_unref(self->symlink_as);
+  self->symlink_as = symlink_as;
 }
 
 void
@@ -801,6 +804,7 @@ static LogPipe *
 affile_dd_open_writer(gpointer args[])
 {
   AFFileDestDriver *self = args[0];
+  GString *symlink_as = args[2];
   AFFileDestWriter *next;
 
   main_loop_assert_main_thread();
@@ -809,6 +813,7 @@ affile_dd_open_writer(gpointer args[])
       if (!self->single_writer)
         {
           next = affile_dw_new(log_template_get_literal_value(self->filename_template, NULL),
+                               symlink_as ? symlink_as->str : NULL,
                                log_pipe_get_config(&self->super.super.super));
           affile_dw_set_owner(next, self);
           if (next && log_pipe_init(&next->super))
@@ -846,7 +851,8 @@ affile_dd_open_writer(gpointer args[])
       next = g_hash_table_lookup(self->writer_hash, filename->str);
       if (!next)
         {
-          next = affile_dw_new(filename->str, log_pipe_get_config(&self->super.super.super));
+          next = affile_dw_new(filename->str, symlink_as ? symlink_as->str : NULL,
+                               log_pipe_get_config(&self->super.super.super));
           affile_dw_set_owner(next, self);
           if (!log_pipe_init(&next->super))
             {
@@ -876,12 +882,33 @@ affile_dd_open_writer(gpointer args[])
   return NULL;
 }
 
+/* Expands symlink-as() for the message that opens a new writer, so it can
+ * use the same macros as the file name. Returns NULL if it is not set. */
+static GString *
+_format_symlink_as(AFFileDestDriver *self, LogMessage *msg)
+{
+  if (!self->symlink_as)
+    return NULL;
+
+  GString *symlink_as = g_string_sized_new(32);
+  LogTemplateEvalOptions options = {&self->writer_options.template_options, LTZ_LOCAL, 0, NULL, LM_VT_STRING};
+  log_template_format(self->symlink_as, msg, &options, symlink_as);
+  return symlink_as;
+}
+
+static void
+_free_symlink_as(GString *symlink_as)
+{
+  if (symlink_as)
+    g_string_free(symlink_as, TRUE);
+}
+
 static void
 affile_dd_queue(LogPipe *s, LogMessage *msg, const LogPathOptions *path_options)
 {
   AFFileDestDriver *self = (AFFileDestDriver *) s;
   AFFileDestWriter *next;
-  gpointer args[2] = { self, NULL };
+  gpointer args[3] = { self, NULL, NULL };
 
   if (!self->filename_is_a_template)
     {
@@ -893,7 +920,9 @@ affile_dd_queue(LogPipe *s, LogMessage *msg, const LogPathOptions *path_options)
       if (!self->single_writer)
         {
           g_mutex_unlock(&self->lock);
+          args[2] = _format_symlink_as(self, msg);
           next = main_loop_call((void *(*)(void *)) affile_dd_open_writer, args, TRUE);
+          _free_symlink_as(args[2]);
         }
       else
         {
@@ -927,7 +956,9 @@ affile_dd_queue(LogPipe *s, LogMessage *msg, const LogPathOptions *path_options)
         {
           g_mutex_unlock(&self->lock);
           args[1] = filename;
+          args[2] = _format_symlink_as(self, msg);
           next = main_loop_call((void *(*)(void *)) affile_dd_open_writer, args, TRUE);
+          _free_symlink_as(args[2]);
         }
       g_string_free(filename, TRUE);
     }
@@ -957,7 +988,7 @@ affile_dd_free(LogPipe *s)
   log_writer_options_destroy(&self->writer_options);
   file_opener_options_deinit(&self->file_opener_options);
   file_opener_free(self->file_opener);
-  g_free(self->symlink_as);
+  log_template_unref(self->symlink_as);
   log_dest_driver_free(s);
 }
 
