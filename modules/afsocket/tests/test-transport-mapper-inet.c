@@ -30,10 +30,12 @@
 #include "transport-mapper-lib.h"
 #include "afsocket-dest.h"
 #include "logqueue-fifo.h"
+#include "timeutils/misc.h"
 
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 guint SCS_TCP;
@@ -483,6 +485,127 @@ Test(afsocket_reconnect, successful_reopen_does_not_create_a_second_connection, 
   app_shutdown();
   iv_deinit();
 }
+
+static AFSocketDestDriver *
+_reconnect_driver_new(guint16 port)
+{
+  AFSocketDestDriver *driver = g_new0(AFSocketDestDriver, 1);
+  TransportMapper *mapper = transport_mapper_tcp_new();
+  cr_assert(transport_mapper_apply_transport(mapper, configuration));
+  SocketOptionsInet *socket_options = socket_options_inet_new_instance();
+  afsocket_dd_init_instance(driver, &socket_options->super, mapper, configuration);
+  driver->fd = -1;
+  driver->setup_addresses = _keep_reconnect_addresses;
+  driver->get_dest_name = _reconnect_destination_name;
+  driver->bind_addr = g_sockaddr_inet_new("127.0.0.1", 0);
+  driver->dest_addr = g_sockaddr_inet_new("127.0.0.1", port);
+  driver->proto_factory = log_proto_client_get_factory(&configuration->plugin_context, "text");
+  cr_assert_not_null(driver->proto_factory);
+  log_writer_options_init(&driver->writer_options, configuration, LWO_NO_STATS);
+  driver->writer_options.options &= ~LWO_THREADED;
+  driver->writer_options.time_reopen = 1;
+  driver->writer = log_writer_new(0, configuration);
+  LogPipe *control = &driver->super.super.super;
+  destination_notify = control->notify;
+  control->notify = _count_reconnect_notifications;
+  reconnect_notifications = 0;
+  log_writer_set_options(driver->writer, control, &driver->writer_options, NULL, NULL);
+  /* the writer keeps its own reference to the queue */
+  LogQueue *queue = log_queue_fifo_new(1000, NULL, STATS_LEVEL0, NULL, NULL);
+  log_writer_set_queue(driver->writer, queue);
+  log_queue_unref(queue);
+  cr_assert(log_pipe_init((LogPipe *) driver->writer));
+  return driver;
+}
+
+Test(afsocket_reconnect, reopen_request_without_a_connect_starts_the_reconnect_timer, .timeout = 10)
+{
+  app_startup();
+  configuration = cfg_new_snippet();
+  /* the loop stops before the reconnect timer expires, so no connect starts */
+  AFSocketDestDriver *driver = _reconnect_driver_new(0);
+
+  /* the writer timer requests a reopen after one second */
+  log_writer_reopen(driver->writer, NULL);
+  struct iv_timer stop_timer;
+  IV_TIMER_INIT(&stop_timer);
+  stop_timer.handler = _stop_reconnect_loop;
+  iv_validate_now();
+  stop_timer.expires = iv_now;
+  timespec_add_msec(&stop_timer.expires, 1500);
+  iv_timer_register(&stop_timer);
+  iv_main();
+
+  cr_assert_eq(reconnect_notifications, 1, "the writer timer did not request a reopen");
+  cr_assert(iv_timer_registered(&driver->reconnect_timer), "destination ignored the reopen request");
+
+  afsocket_dd_stop_watches(driver);
+  cr_assert(log_pipe_deinit((LogPipe *) driver->writer));
+  log_pipe_unref(&driver->super.super.super);
+  cfg_free(configuration);
+  app_shutdown();
+  iv_deinit();
+}
+
+#if defined(__linux__)
+/* Linux drops the SYN of a connection while the accept queue of the listener
+ * is full, so the connect of the destination stays in progress. */
+Test(afsocket_reconnect, reopen_request_keeps_a_connect_in_progress, .timeout = 10)
+{
+  app_startup();
+  configuration = cfg_new_snippet();
+  gint listener = socket(AF_INET, SOCK_STREAM, 0);
+  cr_assert_geq(listener, 0);
+  struct sockaddr_in address =
+  {
+    .sin_family = AF_INET,
+    .sin_addr.s_addr = htonl(INADDR_LOOPBACK),
+  };
+  cr_assert_eq(bind(listener, (struct sockaddr *) &address, sizeof(address)), 0);
+  /* a backlog of 0 queues one connection, the never accepted filler */
+  cr_assert_eq(listen(listener, 0), 0);
+  socklen_t address_len = sizeof(address);
+  cr_assert_eq(getsockname(listener, (struct sockaddr *) &address, &address_len), 0);
+  gint filler = socket(AF_INET, SOCK_STREAM, 0);
+  cr_assert_geq(filler, 0);
+  cr_assert_eq(connect(filler, (struct sockaddr *) &address, sizeof(address)), 0);
+
+  AFSocketDestDriver *driver = _reconnect_driver_new(ntohs(address.sin_port));
+  afsocket_dd_reconnect(driver);
+  cr_assert(iv_fd_registered(&driver->connect_fd));
+  /* a new socket can reuse the fd number, but not the inode number */
+  struct stat connecting, current;
+  cr_assert_eq(fstat(driver->fd, &connecting), 0);
+
+  /* The writer timer requests a reopen after one second. A reconnect timer
+   * started by that request would expire after two seconds and start a
+   * second connect while the first is still in progress. */
+  log_writer_reopen(driver->writer, NULL);
+  struct iv_timer stop_timer;
+  IV_TIMER_INIT(&stop_timer);
+  stop_timer.handler = _stop_reconnect_loop;
+  iv_validate_now();
+  stop_timer.expires = iv_now;
+  stop_timer.expires.tv_sec += 3;
+  iv_timer_register(&stop_timer);
+  iv_main();
+
+  cr_assert_eq(reconnect_notifications, 1, "the writer timer did not request a reopen");
+  cr_assert(iv_fd_registered(&driver->connect_fd));
+  cr_assert_eq(fstat(driver->fd, &current), 0);
+  cr_assert_eq(current.st_ino, connecting.st_ino, "destination started a second connect");
+  cr_assert_not(iv_timer_registered(&driver->reconnect_timer));
+
+  afsocket_dd_stop_watches(driver);
+  cr_assert(log_pipe_deinit((LogPipe *) driver->writer));
+  log_pipe_unref(&driver->super.super.super);
+  close(filler);
+  close(listener);
+  cfg_free(configuration);
+  app_shutdown();
+  iv_deinit();
+}
+#endif
 
 static void
 setup(void)

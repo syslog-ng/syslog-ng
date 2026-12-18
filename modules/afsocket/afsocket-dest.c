@@ -789,7 +789,9 @@ afsocket_dd_notify(LogPipe *s, gint notify_code, gpointer user_data)
       afsocket_dd_start_reconnect_timer(self);
       break;
     case NC_REOPEN_REQUIRED:
-      afsocket_dd_start_reconnect_timer(self);
+      /* a connect in progress reports its own result and reconnects on a failure */
+      if (!iv_fd_registered(&self->connect_fd))
+        afsocket_dd_start_reconnect_timer(self);
       break;
     default:
       break;
