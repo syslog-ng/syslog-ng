@@ -29,6 +29,7 @@
 #include "diskq-config.h"
 #include "diskq-global-metrics.h"
 
+#include "apphook.h"
 #include "driver.h"
 #include "messages.h"
 #include "logqueue-disk.h"
@@ -136,6 +137,152 @@ _create_and_start_disk_queue_with_new_filename(DiskQDestPlugin *self, const gcha
   return NULL;
 }
 
+/* A disk-buffer file must belong to a single queue, but the persist file can have the same filename for others:
+ *   - the name of a missing or removed file is free to be used again, while its old entry can still be looked up
+ *   - earlier versions could save the same filename for several queues
+ *
+ * The queue that has the file keeps it, the others have to start a new one when they are acquired.
+ *
+ * file_claims maps the filenames to their claims, a persist name has one file at most. It is filled from the persist
+ * state once, and it is used only from the main thread. A driver can move a persist entry to another name later, so
+ * the recorded names may be outdated until a queue takes the file. A taken file is refused for the others even if its
+ * queue has left it for a new one, as it can still have the messages of that queue. */
+typedef struct _FileClaim
+{
+  GPtrArray *persist_names;
+  gboolean taken;
+} FileClaim;
+
+static GHashTable *file_claims;
+
+static void
+_file_claim_free(FileClaim *self)
+{
+  g_ptr_array_unref(self->persist_names);
+  g_free(self);
+}
+
+static gboolean
+_file_claim_has_persist_name(FileClaim *self, const gchar *persist_name)
+{
+  for (guint i = 0; i < self->persist_names->len; i++)
+    {
+      if (strcmp(g_ptr_array_index(self->persist_names, i), persist_name) == 0)
+        return TRUE;
+    }
+  return FALSE;
+}
+
+static void
+_free_file_claims(gint type, gpointer user_data)
+{
+  if (file_claims)
+    g_hash_table_destroy(file_claims);
+  file_claims = NULL;
+}
+
+static FileClaim *
+_add_file_claim(const gchar *filename, const gchar *persist_name)
+{
+  FileClaim *claim = g_hash_table_lookup(file_claims, filename);
+  if (!claim)
+    {
+      claim = g_new0(FileClaim, 1);
+      claim->persist_names = g_ptr_array_new_with_free_func(g_free);
+      g_hash_table_insert(file_claims, g_strdup(filename), claim);
+    }
+  g_ptr_array_add(claim->persist_names, g_strdup(persist_name));
+  return claim;
+}
+
+static void
+_load_file_claim(gchar *persist_name, gint entry_size, gpointer entry, gpointer user_data)
+{
+  guint32 len;
+
+  /* any kind of entry can be here, strings are stored as a big-endian length and the characters */
+  if (entry_size <= (gint) sizeof(len))
+    return;
+  memcpy(&len, entry, sizeof(len));
+  len = GUINT32_FROM_BE(len);
+  if (len == 0 || len > entry_size - sizeof(len))
+    return;
+
+  gchar *filename = g_strndup((const gchar *) entry + sizeof(len), len);
+  gchar *basename = g_path_get_basename(filename);
+  if (qdisk_is_file_a_disk_buffer_file(basename))
+    _add_file_claim(filename, persist_name);
+  g_free(basename);
+  g_free(filename);
+}
+
+static void
+_ensure_file_claims(PersistState *state)
+{
+  if (file_claims)
+    return;
+
+  /* called immediately if we are after a shutdown, so it has to be before creating the table */
+  register_application_hook(AH_SHUTDOWN, _free_file_claims, NULL, AHM_RUN_ONCE);
+
+  file_claims = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, (GDestroyNotify) _file_claim_free);
+  persist_state_foreach_entry(state, _load_file_claim, NULL);
+}
+
+static gboolean
+_is_file_taken_by_another_queue(const gchar *filename, const gchar *persist_name)
+{
+  FileClaim *claim = g_hash_table_lookup(file_claims, filename);
+
+  return claim && claim->taken && !_file_claim_has_persist_name(claim, persist_name);
+}
+
+static void
+_remove_file_claim(const gchar *filename, const gchar *persist_name)
+{
+  FileClaim *claim = g_hash_table_lookup(file_claims, filename);
+
+  for (guint i = 0; claim && i < claim->persist_names->len; i++)
+    {
+      if (strcmp(g_ptr_array_index(claim->persist_names, i), persist_name) == 0)
+        {
+          g_ptr_array_remove_index(claim->persist_names, i);
+          return;
+        }
+    }
+}
+
+static void
+_take_file(PersistState *state, const gchar *filename, const gchar *persist_name, const gchar *previous_filename)
+{
+  gboolean is_new_file = g_strcmp0(filename, previous_filename) != 0;
+  if (is_new_file && previous_filename)
+    _remove_file_claim(previous_filename, persist_name);
+
+  FileClaim *claim = g_hash_table_lookup(file_claims, filename);
+
+  /* without its own claim, the entry of this queue was moved here from one of the recorded names */
+  gboolean is_shared_file = !is_new_file && claim && _file_claim_has_persist_name(claim, persist_name);
+
+  for (guint i = 0; claim && i < claim->persist_names->len; i++)
+    {
+      const gchar *other_persist_name = g_ptr_array_index(claim->persist_names, i);
+      if (strcmp(other_persist_name, persist_name) == 0)
+        continue;
+
+      if (is_shared_file)
+        msg_warning("The same disk-buffer file was recorded for two destinations, only one of them keeps it. "
+                    "Messages in the file may belong to the other one",
+                    evt_tag_str("filename", filename),
+                    evt_tag_str("kept_by", persist_name),
+                    evt_tag_str("dropped_from", other_persist_name));
+      persist_state_remove_entry(state, other_persist_name);
+    }
+
+  g_hash_table_remove(file_claims, filename);
+  _add_file_claim(filename, persist_name)->taken = TRUE;
+}
+
 static LogQueue *
 _acquire_queue(LogDestDriver *dd, const gchar *persist_name, gint stats_level,
                StatsClusterKeyBuilder *driver_sck_builder, StatsClusterKeyBuilder *queue_sck_builder)
@@ -148,7 +295,17 @@ _acquire_queue(LogDestDriver *dd, const gchar *persist_name, gint stats_level,
   if (persist_name)
     log_queue_unref(cfg_persist_config_fetch(cfg, persist_name));
 
+  _ensure_file_claims(cfg->state);
+
   persist_qfile_name = persist_state_lookup_string(cfg->state, persist_name, NULL, NULL);
+  if (persist_qfile_name && _is_file_taken_by_another_queue(persist_qfile_name, persist_name))
+    {
+      /* the lookup marked the entry as in use, it must not be saved if we cannot start a new file */
+      persist_state_remove_entry(cfg->state, persist_name);
+      g_free(persist_qfile_name);
+      persist_qfile_name = NULL;
+    }
+
   queue = _create_and_start_disk_queue_with_filename_from_persist(
             self, persist_qfile_name, persist_name, stats_level, driver_sck_builder, queue_sck_builder);
   if (queue)
@@ -166,7 +323,10 @@ exit:
       const gchar *qfile_name = log_queue_disk_get_filename(queue);
       diskq_global_metrics_file_acquired(qfile_name);
       if (persist_name && qfile_name)
-        persist_state_alloc_string(cfg->state, persist_name, qfile_name, -1);
+        {
+          persist_state_alloc_string(cfg->state, persist_name, qfile_name, -1);
+          _take_file(cfg->state, qfile_name, persist_name, persist_qfile_name);
+        }
     }
 
   g_free(persist_qfile_name);
