@@ -288,3 +288,171 @@ Test(diskq_release, test_non_reliable_queue_file_holding_only_a_front_cached_mes
 
   g_free(filename);
 }
+
+static LogQueue *
+_acquire(LogDestDriver *driver, const gchar *persist_name)
+{
+  LogQueue *queue = log_dest_driver_acquire_queue(driver, persist_name, STATS_LEVEL0, NULL, NULL);
+  cr_assert_not_null(queue, "failed to acquire a disk-buffer queue for %s", persist_name);
+  return queue;
+}
+
+static gchar *
+_acquire_and_release(const gchar *persist_name, gint messages, gboolean remove_if_empty)
+{
+  LogDestDriver *driver = _dummy_dd_new(TRUE, 0, remove_if_empty);
+  LogQueue *queue = _acquire(driver, persist_name);
+  gchar *filename = g_strdup(log_queue_disk_get_filename(queue));
+  if (messages > 0)
+    feed_some_messages(queue, messages);
+  _dummy_dd_free(driver);
+
+  return filename;
+}
+
+static void
+_assert_queue(LogQueue *queue, const gchar *persist_name, const gchar *filename, gint messages)
+{
+  cr_assert_str_eq(log_queue_disk_get_filename(queue), filename, "%s uses an unexpected file: %s",
+                   persist_name, log_queue_disk_get_filename(queue));
+  cr_assert_eq(log_queue_get_length(queue), messages, "%s has %" G_GINT64_FORMAT " messages instead of %d",
+               persist_name, log_queue_get_length(queue), messages);
+
+  gchar *recorded = persist_state_lookup_string(configuration->state, persist_name, NULL, NULL);
+  cr_assert_str_eq(recorded, filename, "the persist entry of %s names a different file: %s", persist_name, recorded);
+  g_free(recorded);
+}
+
+/* the persist state has to be committed before, then its file follows every change */
+static gboolean
+_is_entry_saved(const gchar *persist_name)
+{
+  PersistState *saved = persist_state_new(PERSIST_FILE);
+  cr_assert(persist_state_start(saved), "failed to load the saved persist state");
+  gboolean result = persist_state_entry_exists(saved, persist_name);
+  persist_state_cancel(saved);
+  persist_state_free(saved);
+
+  return result;
+}
+
+/* the file of "old" is gone but its persist entry is not, so "new" is given the same filename */
+Test(diskq_release, test_queue_does_not_attach_to_a_file_given_to_another_queue)
+{
+  _enter_workspace("missing_file");
+
+  gchar *filename = _acquire_and_release("old", 0, FALSE);
+  cr_assert_eq(g_unlink(filename), 0);
+
+  LogDestDriver *driver = _dummy_dd_new(TRUE, 0, FALSE);
+  LogQueue *new_queue = _acquire(driver, "new");
+  LogQueue *old_queue = _acquire(driver, "old");
+
+  _assert_queue(new_queue, "new", filename, 0);
+  _assert_queue(old_queue, "old", "./syslog-ng-00001.rqf", 0);
+
+  _dummy_dd_free(driver);
+  g_free(filename);
+}
+
+/* the empty file of "first" is removed and "second" is given its filename while "first" is not configured */
+Test(diskq_release, test_returning_queue_does_not_take_over_a_reused_file)
+{
+  _enter_workspace("reused_file");
+
+  gchar *filename = _acquire_and_release("first", 0, TRUE);
+  cr_assert_not(_file_exists(filename));
+  g_free(_acquire_and_release("second", 1, TRUE));
+  cr_assert(persist_state_commit(configuration->state));
+  cr_assert_not(_is_entry_saved("first"));
+  cr_assert(_is_entry_saved("second"));
+
+  LogDestDriver *driver = _dummy_dd_new(TRUE, 0, TRUE);
+  LogQueue *first = _acquire(driver, "first");
+  LogQueue *second = _acquire(driver, "second");
+
+  _assert_queue(first, "first", "./syslog-ng-00001.rqf", 0);
+  _assert_queue(second, "second", filename, 1);
+
+  _dummy_dd_free(driver);
+  g_free(filename);
+}
+
+/* an earlier version saved the same filename for two queues */
+Test(diskq_release, test_duplicate_persist_entries_are_separated)
+{
+  _enter_workspace("duplicate_entries");
+
+  const gchar *filename = "./syslog-ng-00000.rqf";
+  persist_state_alloc_string(configuration->state, "first", filename, -1);
+  persist_state_alloc_string(configuration->state, "second", filename, -1);
+  g_free(_acquire_and_release("first", 1, FALSE));
+
+  LogDestDriver *driver = _dummy_dd_new(TRUE, 0, FALSE);
+  LogQueue *first = _acquire(driver, "first");
+  LogQueue *second = _acquire(driver, "second");
+
+  _assert_queue(first, "first", filename, 1);
+  _assert_queue(second, "second", "./syslog-ng-00001.rqf", 0);
+
+  _dummy_dd_free(driver);
+}
+
+/* same as above, but the two queues are never active at the same time before the last step */
+Test(diskq_release, test_duplicate_persist_entries_are_separated_when_only_one_queue_is_active)
+{
+  _enter_workspace("duplicate_entries_one_active");
+
+  const gchar *filename = "./syslog-ng-00000.rqf";
+  persist_state_alloc_string(configuration->state, "first", filename, -1);
+  persist_state_alloc_string(configuration->state, "second", filename, -1);
+  g_free(_acquire_and_release("second", 1, FALSE));
+  cr_assert(persist_state_commit(configuration->state));
+  cr_assert_not(_is_entry_saved("first"));
+  cr_assert(_is_entry_saved("second"));
+
+  LogDestDriver *driver = _dummy_dd_new(TRUE, 0, FALSE);
+  LogQueue *first = _acquire(driver, "first");
+  LogQueue *second = _acquire(driver, "second");
+
+  _assert_queue(first, "first", "./syslog-ng-00001.rqf", 0);
+  _assert_queue(second, "second", filename, 1);
+
+  _dummy_dd_free(driver);
+}
+
+/* "second" has lost the file and cannot start a new one, the old filename must not be saved for it again */
+Test(diskq_release, test_lost_file_is_not_saved_again_when_the_queue_cannot_be_started)
+{
+  _enter_workspace("failed_acquire");
+
+  persist_state_alloc_string(configuration->state, "first", "./syslog-ng-00000.rqf", -1);
+  persist_state_alloc_string(configuration->state, "second", "./syslog-ng-00000.rqf", -1);
+
+  LogDestDriver *driver = _dummy_dd_new(TRUE, 0, FALSE);
+  _acquire(driver, "first");
+
+  DiskQDestPlugin *plugin = log_driver_get_plugin(&driver->super, DiskQDestPlugin, "diskq");
+  disk_queue_options_set_dir(diskq_get_options(plugin), "/dev/null/not-a-dir");
+  cr_assert_null(log_dest_driver_acquire_queue(driver, "second", STATS_LEVEL0, NULL, NULL));
+
+  cr_assert(persist_state_commit(configuration->state));
+  cr_assert(_is_entry_saved("first"));
+  cr_assert_not(_is_entry_saved("second"));
+
+  _dummy_dd_free(driver);
+}
+
+Test(diskq_release, test_queue_gets_its_own_file_back_after_release)
+{
+  _enter_workspace("own_file");
+
+  gchar *filename = _acquire_and_release(QUEUE_PERSIST_NAME, 1, FALSE);
+  g_free(_acquire_and_release("other", 0, FALSE));
+
+  LogDestDriver *driver = _dummy_dd_new(TRUE, 0, FALSE);
+  _assert_queue(_acquire(driver, QUEUE_PERSIST_NAME), QUEUE_PERSIST_NAME, filename, 1);
+
+  _dummy_dd_free(driver);
+  g_free(filename);
+}
