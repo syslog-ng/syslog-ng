@@ -143,9 +143,35 @@ _create_and_start_disk_queue_with_new_filename(DiskQDestPlugin *self, const gcha
  *
  * The queue that has the file keeps it, the others have to start a new one when they are acquired.
  *
- * file_claims maps the filenames to the persist names that have them, a persist name has one file at most. It is
- * filled from the persist state once, and it is used only from the main thread. */
+ * file_claims maps the filenames to their claims, a persist name has one file at most. It is filled from the persist
+ * state once, and it is used only from the main thread. A driver can move a persist entry to another name later, so
+ * the recorded names may be outdated until a queue takes the file. A taken file is refused for the others even if its
+ * queue has left it for a new one, as it can still have the messages of that queue. */
+typedef struct _FileClaim
+{
+  GPtrArray *persist_names;
+  gboolean taken;
+} FileClaim;
+
 static GHashTable *file_claims;
+
+static void
+_file_claim_free(FileClaim *self)
+{
+  g_ptr_array_unref(self->persist_names);
+  g_free(self);
+}
+
+static gboolean
+_file_claim_has_persist_name(FileClaim *self, const gchar *persist_name)
+{
+  for (guint i = 0; i < self->persist_names->len; i++)
+    {
+      if (strcmp(g_ptr_array_index(self->persist_names, i), persist_name) == 0)
+        return TRUE;
+    }
+  return FALSE;
+}
 
 static void
 _free_file_claims(gint type, gpointer user_data)
@@ -155,16 +181,18 @@ _free_file_claims(gint type, gpointer user_data)
   file_claims = NULL;
 }
 
-static void
+static FileClaim *
 _add_file_claim(const gchar *filename, const gchar *persist_name)
 {
-  GPtrArray *persist_names = g_hash_table_lookup(file_claims, filename);
-  if (!persist_names)
+  FileClaim *claim = g_hash_table_lookup(file_claims, filename);
+  if (!claim)
     {
-      persist_names = g_ptr_array_new_with_free_func(g_free);
-      g_hash_table_insert(file_claims, g_strdup(filename), persist_names);
+      claim = g_new0(FileClaim, 1);
+      claim->persist_names = g_ptr_array_new_with_free_func(g_free);
+      g_hash_table_insert(file_claims, g_strdup(filename), claim);
     }
-  g_ptr_array_add(persist_names, g_strdup(persist_name));
+  g_ptr_array_add(claim->persist_names, g_strdup(persist_name));
+  return claim;
 }
 
 static void
@@ -197,35 +225,28 @@ _ensure_file_claims(PersistState *state)
   /* called immediately if we are after a shutdown, so it has to be before creating the table */
   register_application_hook(AH_SHUTDOWN, _free_file_claims, NULL, AHM_RUN_ONCE);
 
-  file_claims = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, (GDestroyNotify) g_ptr_array_unref);
+  file_claims = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, (GDestroyNotify) _file_claim_free);
   persist_state_foreach_entry(state, _load_file_claim, NULL);
 }
 
 static gboolean
-_is_file_claimed_only_by_others(const gchar *filename, const gchar *persist_name)
+_is_file_taken_by_another_queue(const gchar *filename, const gchar *persist_name)
 {
-  GPtrArray *persist_names = g_hash_table_lookup(file_claims, filename);
-  if (!persist_names)
-    return FALSE;
+  FileClaim *claim = g_hash_table_lookup(file_claims, filename);
 
-  for (guint i = 0; i < persist_names->len; i++)
-    {
-      if (strcmp(g_ptr_array_index(persist_names, i), persist_name) == 0)
-        return FALSE;
-    }
-  return TRUE;
+  return claim && claim->taken && !_file_claim_has_persist_name(claim, persist_name);
 }
 
 static void
 _remove_file_claim(const gchar *filename, const gchar *persist_name)
 {
-  GPtrArray *persist_names = g_hash_table_lookup(file_claims, filename);
+  FileClaim *claim = g_hash_table_lookup(file_claims, filename);
 
-  for (guint i = 0; persist_names && i < persist_names->len; i++)
+  for (guint i = 0; claim && i < claim->persist_names->len; i++)
     {
-      if (strcmp(g_ptr_array_index(persist_names, i), persist_name) == 0)
+      if (strcmp(g_ptr_array_index(claim->persist_names, i), persist_name) == 0)
         {
-          g_ptr_array_remove_index(persist_names, i);
+          g_ptr_array_remove_index(claim->persist_names, i);
           return;
         }
     }
@@ -238,14 +259,18 @@ _take_file(PersistState *state, const gchar *filename, const gchar *persist_name
   if (is_new_file && previous_filename)
     _remove_file_claim(previous_filename, persist_name);
 
-  GPtrArray *persist_names = g_hash_table_lookup(file_claims, filename);
-  for (guint i = 0; persist_names && i < persist_names->len; i++)
+  FileClaim *claim = g_hash_table_lookup(file_claims, filename);
+
+  /* without its own claim, the entry of this queue was moved here from one of the recorded names */
+  gboolean is_shared_file = !is_new_file && claim && _file_claim_has_persist_name(claim, persist_name);
+
+  for (guint i = 0; claim && i < claim->persist_names->len; i++)
     {
-      const gchar *other_persist_name = g_ptr_array_index(persist_names, i);
+      const gchar *other_persist_name = g_ptr_array_index(claim->persist_names, i);
       if (strcmp(other_persist_name, persist_name) == 0)
         continue;
 
-      if (!is_new_file)
+      if (is_shared_file)
         msg_warning("The same disk-buffer file was recorded for two destinations, only one of them keeps it. "
                     "Messages in the file may belong to the other one",
                     evt_tag_str("filename", filename),
@@ -255,7 +280,7 @@ _take_file(PersistState *state, const gchar *filename, const gchar *persist_name
     }
 
   g_hash_table_remove(file_claims, filename);
-  _add_file_claim(filename, persist_name);
+  _add_file_claim(filename, persist_name)->taken = TRUE;
 }
 
 static LogQueue *
@@ -273,7 +298,7 @@ _acquire_queue(LogDestDriver *dd, const gchar *persist_name, gint stats_level,
   _ensure_file_claims(cfg->state);
 
   persist_qfile_name = persist_state_lookup_string(cfg->state, persist_name, NULL, NULL);
-  if (persist_qfile_name && _is_file_claimed_only_by_others(persist_qfile_name, persist_name))
+  if (persist_qfile_name && _is_file_taken_by_another_queue(persist_qfile_name, persist_name))
     {
       /* the lookup marked the entry as in use, it must not be saved if we cannot start a new file */
       persist_state_remove_entry(cfg->state, persist_name);

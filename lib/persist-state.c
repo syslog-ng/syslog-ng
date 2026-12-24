@@ -401,6 +401,9 @@ persist_state_move_entry(PersistState *self, const gchar *old_key, const gchar *
             evt_tag_str("from", old_key),
             evt_tag_str("to", new_key));
 
+  /* an unused entry can still be looked up, the old one would be used again with the same value */
+  g_hash_table_remove(self->keys, old_key);
+
   return TRUE;
 }
 

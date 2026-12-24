@@ -30,6 +30,7 @@
 #include "diskq.h"
 #include "diskq-global-metrics.h"
 #include "logqueue-disk.h"
+#include "logqueue-disk-reliable.h"
 #include "apphook.h"
 #include "persist-state.h"
 
@@ -465,6 +466,89 @@ Test(diskq_release, test_no_shared_file_warning_for_a_new_file_with_a_reused_nam
   _dummy_dd_free(driver);
   g_free(first_filename);
   g_free(second_filename);
+}
+
+/* the file and the persist entry of a queue from a previous run, not known by the disk-buffer module yet */
+static void
+_create_file_from_previous_run(const gchar *persist_name, const gchar *filename, gint messages)
+{
+  DiskQueueOptions options = {0};
+  disk_queue_options_set_default_options(&options);
+  disk_queue_options_capacity_bytes_set(&options, MIN_CAPACITY_BYTES);
+  disk_queue_options_reliable_set(&options, TRUE);
+
+  LogQueue *queue = log_queue_disk_reliable_new(&options, filename, persist_name, STATS_LEVEL0, NULL, NULL);
+  cr_assert(log_queue_disk_start(queue));
+  feed_some_messages(queue, messages);
+
+  gboolean persistent;
+  log_queue_disk_stop(queue, &persistent);
+  log_queue_unref(queue);
+  disk_queue_options_destroy(&options);
+
+  persist_state_alloc_string(configuration->state, persist_name, filename, -1);
+}
+
+static void
+_assert_acquired_without_shared_file_warning(LogDestDriver *driver, const gchar *persist_name, const gchar *filename,
+                                             gint messages)
+{
+  start_grabbing_messages();
+  LogQueue *queue = _acquire(driver, persist_name);
+  stop_grabbing_messages();
+
+  _assert_queue(queue, persist_name, filename, messages);
+  cr_expect_not(find_grabbed_message("recorded for two destinations"), "false warning about a shared file");
+  reset_grabbed_messages();
+}
+
+/* some drivers move the persist entry of their queue to its current name when they are initialized */
+Test(diskq_release, test_queue_keeps_its_file_when_its_persist_entry_was_moved)
+{
+  _enter_workspace("moved_entry");
+
+  const gchar *filename = "./syslog-ng-00000.rqf";
+  _create_file_from_previous_run("legacy", filename, 5);
+
+  LogDestDriver *driver = _dummy_dd_new(TRUE, 0, FALSE);
+  cr_assert(persist_state_move_entry(configuration->state, "legacy", "current"));
+  _assert_acquired_without_shared_file_warning(driver, "current", filename, 5);
+
+  _dummy_dd_free(driver);
+}
+
+Test(diskq_release, test_queue_keeps_its_file_when_its_persist_entry_was_moved_after_another_queue_started)
+{
+  _enter_workspace("moved_entry_after_start");
+
+  const gchar *filename = "./syslog-ng-00000.rqf";
+  _create_file_from_previous_run("legacy", filename, 5);
+
+  LogDestDriver *driver = _dummy_dd_new(TRUE, 0, FALSE);
+  _assert_queue(_acquire(driver, "other"), "other", "./syslog-ng-00001.rqf", 0);
+  cr_assert(persist_state_move_entry(configuration->state, "legacy", "current"));
+  _assert_acquired_without_shared_file_warning(driver, "current", filename, 5);
+
+  _dummy_dd_free(driver);
+}
+
+Test(diskq_release, test_moved_persist_entry_does_not_take_over_a_file_in_use)
+{
+  _enter_workspace("moved_entry_file_in_use");
+
+  const gchar *filename = "./syslog-ng-00000.rqf";
+  _create_file_from_previous_run("legacy", filename, 5);
+  persist_state_alloc_string(configuration->state, "other", filename, -1);
+
+  LogDestDriver *driver = _dummy_dd_new(TRUE, 0, FALSE);
+  LogQueue *other = _acquire(driver, "other");
+  cr_assert(persist_state_move_entry(configuration->state, "legacy", "current"));
+  LogQueue *current = _acquire(driver, "current");
+
+  _assert_queue(other, "other", filename, 5);
+  _assert_queue(current, "current", "./syslog-ng-00001.rqf", 0);
+
+  _dummy_dd_free(driver);
 }
 
 Test(diskq_release, test_queue_gets_its_own_file_back_after_release)
