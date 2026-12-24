@@ -273,7 +273,6 @@ _acquire_queue(LogDestDriver *dd, const gchar *persist_name, gint stats_level,
   _ensure_file_claims(cfg->state);
 
   persist_qfile_name = persist_state_lookup_string(cfg->state, persist_name, NULL, NULL);
-  gchar *previous_filename = g_strdup(persist_qfile_name);
   if (persist_qfile_name && _is_file_claimed_only_by_others(persist_qfile_name, persist_name))
     {
       /* the lookup marked the entry as in use, it must not be saved if we cannot start a new file */
@@ -301,11 +300,10 @@ exit:
       if (persist_name && qfile_name)
         {
           persist_state_alloc_string(cfg->state, persist_name, qfile_name, -1);
-          _take_file(cfg->state, qfile_name, persist_name, previous_filename);
+          _take_file(cfg->state, qfile_name, persist_name, persist_qfile_name);
         }
     }
 
-  g_free(previous_filename);
   g_free(persist_qfile_name);
   g_free(new_qfile_name);
 

@@ -25,6 +25,7 @@
 #include <glib/gstdio.h>
 
 #include "libtest/queue_utils_lib.h"
+#include "libtest/grab-logging.h"
 
 #include "diskq.h"
 #include "diskq-global-metrics.h"
@@ -441,6 +442,29 @@ Test(diskq_release, test_lost_file_is_not_saved_again_when_the_queue_cannot_be_s
   cr_assert_not(_is_entry_saved("second"));
 
   _dummy_dd_free(driver);
+}
+
+/* the file of "first" was removed and its name was used by "second" since, but now it is a new file */
+Test(diskq_release, test_no_shared_file_warning_for_a_new_file_with_a_reused_name)
+{
+  _enter_workspace("reused_name");
+
+  gchar *first_filename = _acquire_and_release("first", 0, TRUE);
+  gchar *second_filename = _acquire_and_release("second", 0, TRUE);
+  cr_assert_str_eq(first_filename, second_filename);
+
+  LogDestDriver *driver = _dummy_dd_new(TRUE, 0, TRUE);
+  start_grabbing_messages();
+  LogQueue *queue = _acquire(driver, "first");
+  stop_grabbing_messages();
+
+  _assert_queue(queue, "first", first_filename, 0);
+  cr_expect_not(find_grabbed_message("recorded for two destinations"), "false warning about a shared file");
+  reset_grabbed_messages();
+
+  _dummy_dd_free(driver);
+  g_free(first_filename);
+  g_free(second_filename);
 }
 
 Test(diskq_release, test_queue_gets_its_own_file_back_after_release)
