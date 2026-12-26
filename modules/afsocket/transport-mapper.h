@@ -99,7 +99,12 @@ transport_mapper_get_transport_name(TransportMapper *self, gsize *len)
 static inline gboolean
 transport_mapper_apply_transport(TransportMapper *self, GlobalConfig *cfg)
 {
+  gchar *previous_transport_name = self->transport_name;
   gboolean result = self->apply_transport(self, cfg);
+
+  /* the same mapper is applied again when a failed reload reverts to the old config */
+  if (self->transport_name != previous_transport_name)
+    g_free(previous_transport_name);
 
   if (result)
     self->transport_name_len = self->transport_name ? strlen(self->transport_name) : 0;

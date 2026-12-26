@@ -339,6 +339,43 @@ Test(transport_mapper_inet, test_syslog_transport_foo_apply_transport_sets_defau
   assert_transport_mapper_transport_name(transport_mapper, "rfc5424+foo");
 }
 
+static void
+assert_transport_name_after_repeated_apply(const gchar *transport, const gchar *expected_transport_name)
+{
+  assert_transport_mapper_apply(transport_mapper, transport);
+  assert_transport_mapper_transport_name(transport_mapper, expected_transport_name);
+
+  assert_transport_mapper_apply(transport_mapper, transport);
+  assert_transport_mapper_transport_name(transport_mapper, expected_transport_name);
+}
+
+/* a leaked transport_name only shows up in sanitizer builds */
+Test(transport_mapper_inet, test_tcp_apply_transport_can_be_repeated)
+{
+  transport_mapper = transport_mapper_tcp_new();
+  assert_transport_name_after_repeated_apply(NULL, "rfc3164+tcp");
+}
+
+Test(transport_mapper_inet, test_udp_apply_transport_can_be_repeated)
+{
+  transport_mapper = transport_mapper_udp_new();
+  assert_transport_name_after_repeated_apply(NULL, "rfc3164+udp");
+}
+
+Test(transport_mapper_inet, test_network_apply_transport_can_be_repeated)
+{
+  transport_mapper = transport_mapper_network_new();
+  assert_transport_name_after_repeated_apply("tcp", "rfc3164+tcp");
+  assert_transport_name_after_repeated_apply("foo", "rfc3164+foo");
+}
+
+Test(transport_mapper_inet, test_syslog_apply_transport_can_be_repeated)
+{
+  transport_mapper = transport_mapper_syslog_new();
+  assert_transport_name_after_repeated_apply("tcp", "rfc6587");
+  assert_transport_name_after_repeated_apply("foo", "rfc5424+foo");
+}
+
 Test(transport_mapper_inet, test_open_socket_opens_a_socket_and_applies_socket_options)
 {
   transport_mapper = transport_mapper_tcp_new();
