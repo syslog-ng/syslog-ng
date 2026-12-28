@@ -373,6 +373,20 @@ class HyprError(Exception):
     pass
 
 
+def _escape_cfg_string(value):
+    """
+    Escape value so that it reads back unchanged when placed between double
+    quotes in generated syslog-ng configuration. Backticks are doubled because
+    the generated text goes through backtick substitution first, where a
+    doubled backtick stands for a literal one.
+    """
+    return (str(value).replace('\\', '\\\\')
+                      .replace('"', '\\"')
+                      .replace('\r', '\\r')
+                      .replace('\n', '\\n')
+                      .replace('`', '``'))
+
+
 def _hypr_config_generator(args):
     if requests is None:
         raise HyprError("Unable to run confgen for hypr-audit-trail(), the required Python dependency `requests` is missing")
@@ -449,6 +463,7 @@ def _hypr_config_generator(args):
     # Setup source for each Hypr application
     sources = ""
     for application in applications:
+        application = _escape_cfg_string(application)
         sources = sources + """
         python-fetcher(
             class("syslogng.modules.hypr.HyprAuditSource")
