@@ -21,7 +21,7 @@ BEGIN {
 $1 !~ /^[:space:]*#/ && NF == 2 {
 
 	# Output a comment with the line being translated.
-	print "# " $0 "\n";
+	print "# " escape_backticks($0) "\n";
 
 	# Output any new filters to be created, saving filter ID numbers
 	# needed by destination
@@ -115,23 +115,51 @@ function make_destination(d, destNo) {
 	printf "destination d_" destNo " { \n";
 
 	if (d ~ /^@/) {
-		printf "\tnetwork(\"" substr(d, 2) "\" transport(udp) port(514));\n";
+		printf "\tnetwork(%s transport(udp) port(514));\n", cfg_string(substr(d, 2));
 	}
 	else if (d ~ /^\|\//) {
-		printf "\tpipe(\"" substr(d, 2) "\");\n";
+		printf "\tpipe(%s);\n", cfg_string(substr(d, 2));
 	}
 	else if (d ~ /^\//) {
-		printf "\tfile(\"" d "\");\n";
+		printf "\tfile(%s);\n", cfg_string(d);
 	}
 	else if (d ~ /^-\//) {
-		printf "\tfile(\"" substr(d, 2) "\");\n";
+		printf "\tfile(%s);\n", cfg_string(substr(d, 2));
 	}
 	else {
-		printf "\tusertty(\"" d "\");\n";
+		printf "\tusertty(%s);\n", cfg_string(d);
 	}
 
 	print "};\n";
 	return destNo;
+}
+
+# The generated text is read by the syslog-ng config lexer. Inside "...",
+# the lexer turns \c into c, so cfg_string() puts a backslash before each
+# \ and ". Before lexing, the whole text goes through backtick
+# substitution, where a doubled backtick stands for one literal backtick,
+# so escape_backticks() doubles them.
+function escape_backticks(s,    out, c, i) {
+	out = "";
+	for (i = 1; i <= length(s); i++) {
+		c = substr(s, i, 1);
+		if (c == "`")
+			out = out "`";
+		out = out c;
+	}
+	return out;
+}
+
+# Return s as a syslog-ng double-quoted string literal.
+function cfg_string(s,    out, c, i) {
+	out = "";
+	for (i = 1; i <= length(s); i++) {
+		c = substr(s, i, 1);
+		if (c == "\\" || c == "\"")
+			out = out "\\";
+		out = out c;
+	}
+	return escape_backticks("\"" out "\"");
 }
 
 function make_log(destNo, filterNos) {
