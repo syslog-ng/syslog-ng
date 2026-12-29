@@ -23,6 +23,8 @@
 from syslogng.modules import hypr
 import base64
 
+import pytest
+
 
 def test_config_generator_default_options(mocker):
     mocker.patch("requests.get", return_value=mocker.Mock(**{
@@ -121,3 +123,64 @@ def test_config_generator_all_options(mocker):
 
     for expected_snippet in expected_snippets:
         assert expected_snippet in snippet
+
+
+def _generate(mocker, app_ids):
+    mocker.patch("requests.get", return_value=mocker.Mock(**{
+        'status_code': 200,
+        'json': mocker.Mock(return_value=[{"appID": app_id} for app_id in app_ids])
+    }))
+    hypr_args = {
+        'url': '"https://dummy.hypr.com/"',
+        'bearer_token': '"' + base64.b64encode(b'bearer_token').decode('utf8') + '"',
+    }
+    return hypr._hypr_config_generator(hypr_args)
+
+
+def _expected_source_block(rp_app_id):
+    bearer_token = base64.b64encode(b'bearer_token').decode('utf8')
+    return """
+        python-fetcher(
+            class("syslogng.modules.hypr.HyprAuditSource")
+            options(
+                "url" => "https://dummy.hypr.com/"
+                "rp_app_id" => "%s"
+                "bearer_token" => "%s"
+                "page_size" => 100
+                "initial_hours" => 4
+                "ignore_persistence" => no
+                "log_level" => "INFO"
+            )
+            flags()
+            persist-name("hypr-https://dummy.hypr.com/-%s")
+            fetch-no-data-delay(60)
+        );""" % (rp_app_id, bearer_token, rp_app_id)
+
+
+# Application ids are written into double-quoted strings in the generated
+# configuration, which also goes through a backtick substitution pass. The
+# expected literals below are what the generator must write for each raw id:
+# backslashes doubled, then quotes escaped, CR/LF as \r/\n and backticks doubled.
+@pytest.mark.parametrize("app_ids,expected_literals", [
+    pytest.param(['rp"foo'], ['rp\\"foo'], id="double-quote"),
+    pytest.param(['rp_foo\\'], ['rp_foo\\\\'], id="trailing-backslash"),
+    pytest.param(['rp\\foo', 'rp\\nfoo', 'rp\\x41'],
+                 ['rp\\\\foo', 'rp\\\\nfoo', 'rp\\\\x41'], id="backslash"),
+    pytest.param(['rp\rfoo'], ['rp\\rfoo'], id="cr"),
+    pytest.param(['rp\nfoo'], ['rp\\nfoo'], id="lf"),
+    pytest.param(['rp`foo'], ['rp``foo'], id="backtick"),
+    pytest.param(['rp`foo', 'rp`bar'], ['rp``foo', 'rp``bar'], id="backticks-in-two-ids"),
+    pytest.param(['rp``foo'], ['rp````foo'], id="double-backtick"),
+    pytest.param(['rp" "page_size" => 1 "foo'], ['rp\\" \\"page_size\\" => 1 \\"foo'],
+                 id="quote-and-option-text"),
+    pytest.param(['rp_foo'], ['rp_foo'], id="plain"),
+])
+def test_config_generator_escapes_application_ids(mocker, app_ids, expected_literals):
+    snippet = _generate(mocker, app_ids + ['rp_last'])
+
+    for rp_app_id in expected_literals:
+        assert '"rp_app_id" => "%s"' % rp_app_id in snippet
+        assert 'persist-name("hypr-https://dummy.hypr.com/-%s")' % rp_app_id in snippet
+
+    assert _expected_source_block(expected_literals[0]) in snippet
+    assert _expected_source_block('rp_last') in snippet
