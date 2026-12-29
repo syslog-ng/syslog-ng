@@ -695,6 +695,121 @@ Test(log_proto, test_log_proto_text_server_io_eagain)
   log_proto_server_free(proto);
 }
 
+/* Bounded guard against the fetch loop spinning without making
+ * progress: counts fetch_from_buffer() calls, so a regression that
+ * loops without reading fails fast instead of hanging the test run. */
+static gboolean (*saved_fetch_from_buffer)(LogProtoBufferedServer *self, const guchar *buffer_start,
+                                           gsize buffer_bytes, const guchar **msg, gsize *msg_len);
+static gint fetch_from_buffer_calls;
+
+static gboolean
+counting_fetch_from_buffer(LogProtoBufferedServer *self, const guchar *buffer_start, gsize buffer_bytes,
+                           const guchar **msg, gsize *msg_len)
+{
+  cr_assert_lt(++fetch_from_buffer_calls, 1000,
+               "fetch loop is not making progress: fetch_from_buffer() called %d times without a message",
+               fetch_from_buffer_calls);
+  return saved_fetch_from_buffer(self, buffer_start, buffer_bytes, msg, msg_len);
+}
+
+static void
+install_bounded_fetch_guard(LogProtoServer *proto)
+{
+  LogProtoBufferedServer *buffered_server = (LogProtoBufferedServer *) proto;
+
+  fetch_from_buffer_calls = 0;
+  saved_fetch_from_buffer = buffered_server->fetch_from_buffer;
+  buffered_server->fetch_from_buffer = counting_fetch_from_buffer;
+}
+
+/* Swap the options the way log_reader_set_options() does on a reload
+ * that keeps the connection (and its proto) alive. */
+static void
+reload_proto_server_options(LogProtoServer *proto, LogProtoServerOptionsStorage *reloaded_options,
+                            gint max_msg_size)
+{
+  log_proto_server_options_defaults(reloaded_options);
+  reloaded_options->super.max_msg_size = max_msg_size;
+  log_proto_server_options_init(reloaded_options, configuration);
+  log_proto_server_set_options(proto, reloaded_options);
+}
+
+static void
+test_log_proto_text_server_kept_alive_log_msg_size_raised(LogTransportMockConstructor log_transport_mock_new)
+{
+  LogProtoServerOptionsStorage reloaded_options;
+  LogProtoServer *proto;
+
+  /* a kept-alive connection carries its buffer across a reload that
+   * raises log-msg-size(); the buffer must follow the new size, or the
+   * fetch loop spins forever without ever reading again */
+  proto_server_options.super.max_msg_size = 16;
+  proto = log_proto_text_server_new(
+            log_transport_mock_new(
+              "01234567\n"
+              "0123456789", -1,
+              "ABCDEF0123456789\n", -1,
+              "01234567\n", -1,
+              LTM_EOF),
+            get_inited_proto_server_options());
+  install_bounded_fetch_guard(proto);
+
+  assert_proto_server_fetch(proto, "01234567", -1);
+
+  reload_proto_server_options(proto, &reloaded_options, 64);
+
+  /* 26 bytes: longer than the old 16-byte limit, within the new one */
+  assert_proto_server_fetch(proto, "0123456789ABCDEF0123456789", -1);
+  assert_proto_server_fetch(proto, "01234567", -1);
+  assert_proto_server_fetch_failure(proto, LPS_EOF, NULL);
+
+  log_proto_server_free(proto);
+  log_proto_server_options_destroy(&reloaded_options);
+}
+
+Test(log_proto, test_log_proto_text_server_kept_alive_log_msg_size_raised, .timeout = 10)
+{
+  test_log_proto_text_server_kept_alive_log_msg_size_raised(log_transport_mock_stream_new);
+  test_log_proto_text_server_kept_alive_log_msg_size_raised(log_transport_mock_records_new);
+}
+
+static void
+test_log_proto_text_server_kept_alive_log_msg_size_lowered(LogTransportMockConstructor log_transport_mock_new)
+{
+  LogProtoServerOptionsStorage reloaded_options;
+  LogProtoServer *proto;
+
+  /* after a reload that lowers log-msg-size(), a kept-alive connection
+   * must split long lines at the new limit, like a fresh connection */
+  proto_server_options.super.max_msg_size = 64;
+  proto = log_proto_text_server_new(
+            log_transport_mock_new(
+              "01234567\n", -1,
+              "0123456789ABCDEF0123456789\n", -1,
+              "01234567\n", -1,
+              LTM_EOF),
+            get_inited_proto_server_options());
+  install_bounded_fetch_guard(proto);
+
+  assert_proto_server_fetch(proto, "01234567", -1);
+
+  reload_proto_server_options(proto, &reloaded_options, 16);
+
+  assert_proto_server_fetch(proto, "0123456789ABCDEF", -1);
+  assert_proto_server_fetch(proto, "0123456789", -1);
+  assert_proto_server_fetch(proto, "01234567", -1);
+  assert_proto_server_fetch_failure(proto, LPS_EOF, NULL);
+
+  log_proto_server_free(proto);
+  log_proto_server_options_destroy(&reloaded_options);
+}
+
+Test(log_proto, test_log_proto_text_server_kept_alive_log_msg_size_lowered, .timeout = 10)
+{
+  test_log_proto_text_server_kept_alive_log_msg_size_lowered(log_transport_mock_stream_new);
+  test_log_proto_text_server_kept_alive_log_msg_size_lowered(log_transport_mock_records_new);
+}
+
 Test(log_proto, buffer_split_with_encoding_and_position_tracking)
 {
   GString *data = g_string_new("Lorem ipsum\xe2\x98\x83lor sit amet, consectetur adipiscing elit\n");

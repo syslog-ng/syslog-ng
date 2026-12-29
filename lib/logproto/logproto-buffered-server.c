@@ -791,9 +791,23 @@ log_proto_buffered_server_fetch_into_buffer(LogProtoBufferedServer *self)
 
   if (!needs_conversion)
     {
-      /* no conversion, we read directly into our buffer */
+      /* no conversion, we read directly into our buffer. Sized by
+       * init_buffer_size, not by what it was first allocated with:
+       * that can change under a kept-alive connection across a config
+       * reload (see log_proto_server_set_options()). Grow on demand,
+       * and read no more than init_buffer_size, as a new connection
+       * would. Never shrink: pending data and persisted positions
+       * refer to the current allocation. */
+      gsize buffer_size = self->super.options->super.init_buffer_size;
+
+      if (G_UNLIKELY(state->buffer_size < buffer_size))
+        {
+          self->buffer = g_realloc(self->buffer, buffer_size);
+          state->buffer_size = buffer_size;
+        }
+
       raw_buffer = self->buffer + state->pending_buffer_end;
-      avail = state->buffer_size - state->pending_buffer_end;
+      avail = buffer_size > state->pending_buffer_end ? buffer_size - state->pending_buffer_end : 0;
     }
   else
     {
