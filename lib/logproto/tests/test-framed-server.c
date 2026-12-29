@@ -315,3 +315,155 @@ Test(log_proto, test_log_proto_framed_server_multi_read)
 
   /* NOTE: LPBS_NOMREAD is not implemented for framed protocol */
 }
+
+/* A connection kept alive across a reload keeps its LogProtoServer: afsocket_sc_init() ->
+ * log_reader_set_options() -> log_proto_server_set_options() only swaps the options pointer. */
+static void
+_reload_options(LogProtoServer *proto, LogProtoServerOptionsStorage *new_options,
+                gint max_msg_size, gboolean trim_large_messages)
+{
+  log_proto_server_options_defaults(new_options);
+  new_options->super.max_msg_size = max_msg_size;
+  new_options->super.trim_large_messages = trim_large_messages;
+  log_proto_server_options_init(new_options, configuration);
+  log_proto_server_set_options(proto, new_options);
+}
+
+Test(log_proto, test_log_proto_framed_server_reload_lower_max_msg_size_with_trim)
+{
+  LogProtoServerOptionsStorage new_options;
+  LogProtoServer *proto;
+
+  proto_server_options.super.max_msg_size = 32;
+  proto = log_proto_framed_server_new(
+            log_transport_mock_records_new(
+              "4 abcd", -1,
+              "20 0123456789ABCDEFGHIJ", -1,
+              "3 xyz", -1,
+              "3 uvw", -1,
+              "3 rst", -1,
+              LTM_EOF),
+            get_inited_proto_server_options());
+  assert_proto_server_fetch(proto, "abcd", -1);
+
+  _reload_options(proto, &new_options, 8, TRUE);
+  assert_proto_server_fetch(proto, "01234567", 8);
+  assert_proto_server_fetch(proto, "xyz", 3);
+  assert_proto_server_fetch(proto, "uvw", 3);
+  assert_proto_server_fetch(proto, "rst", 3);
+  assert_proto_server_fetch_failure(proto, LPS_EOF, NULL);
+  log_proto_server_free(proto);
+  log_proto_server_options_destroy(&new_options);
+}
+
+Test(log_proto, test_log_proto_framed_server_reload_lower_max_msg_size_with_trim_stream)
+{
+  LogProtoServerOptionsStorage new_options;
+  LogProtoServer *proto;
+
+  proto_server_options.super.max_msg_size = 32;
+  proto = log_proto_framed_server_new(
+            log_transport_mock_stream_new(
+              "4 abcd", -1,
+              "20 0123456789ABCDEFGHIJ3 xyz3 uvw3 rst", -1,
+              LTM_EOF),
+            get_inited_proto_server_options());
+  assert_proto_server_fetch(proto, "abcd", -1);
+
+  _reload_options(proto, &new_options, 8, TRUE);
+  assert_proto_server_fetch(proto, "01234567", 8);
+  assert_proto_server_fetch(proto, "xyz", 3);
+  assert_proto_server_fetch(proto, "uvw", 3);
+  assert_proto_server_fetch(proto, "rst", 3);
+  assert_proto_server_fetch_failure(proto, LPS_EOF, NULL);
+  log_proto_server_free(proto);
+  log_proto_server_options_destroy(&new_options);
+}
+
+Test(log_proto, test_log_proto_framed_server_reload_lower_max_msg_size_with_trim_frames_already_buffered)
+{
+  LogProtoServerOptionsStorage new_options;
+  LogProtoServer *proto;
+
+  proto_server_options.super.max_msg_size = 32;
+  proto = log_proto_framed_server_new(
+            log_transport_mock_records_new(
+              "2 ab12 0123456789AB3 xyz", -1,
+              LTM_EOF),
+            get_inited_proto_server_options());
+  assert_proto_server_fetch(proto, "ab", -1);
+
+  _reload_options(proto, &new_options, 8, TRUE);
+  assert_proto_server_fetch(proto, "01234567", 8);
+  assert_proto_server_fetch(proto, "xyz", 3);
+  assert_proto_server_fetch_failure(proto, LPS_EOF, NULL);
+  log_proto_server_free(proto);
+  log_proto_server_options_destroy(&new_options);
+}
+
+Test(log_proto, test_log_proto_framed_server_reload_raise_max_msg_size)
+{
+  LogProtoServerOptionsStorage new_options;
+  LogProtoServer *proto;
+
+  proto_server_options.super.max_msg_size = 8;
+  proto = log_proto_framed_server_new(
+            log_transport_mock_records_new(
+              "3 abc", -1,
+              "20 0123456789ABCDEFGHIJ", -1,
+              "3 xyz", -1,
+              LTM_EOF),
+            get_inited_proto_server_options());
+  assert_proto_server_fetch(proto, "abc", -1);
+
+  _reload_options(proto, &new_options, 32, FALSE);
+  assert_proto_server_fetch(proto, "0123456789ABCDEFGHIJ", 20);
+  assert_proto_server_fetch(proto, "xyz", 3);
+  assert_proto_server_fetch_failure(proto, LPS_EOF, NULL);
+  log_proto_server_free(proto);
+  log_proto_server_options_destroy(&new_options);
+}
+
+Test(log_proto, test_log_proto_framed_server_reload_raise_max_msg_size_with_trim)
+{
+  LogProtoServerOptionsStorage new_options;
+  LogProtoServer *proto;
+
+  proto_server_options.super.max_msg_size = 8;
+  proto_server_options.super.trim_large_messages = TRUE;
+  proto = log_proto_framed_server_new(
+            log_transport_mock_records_new(
+              "3 abc", -1,
+              "20 0123456789ABCDEFGHIJ", -1,
+              "3 xyz", -1,
+              LTM_EOF),
+            get_inited_proto_server_options());
+  assert_proto_server_fetch(proto, "abc", -1);
+
+  _reload_options(proto, &new_options, 16, TRUE);
+  assert_proto_server_fetch(proto, "0123456789ABCDEF", 16);
+  assert_proto_server_fetch(proto, "xyz", 3);
+  assert_proto_server_fetch_failure(proto, LPS_EOF, NULL);
+  log_proto_server_free(proto);
+  log_proto_server_options_destroy(&new_options);
+}
+
+Test(log_proto, test_log_proto_framed_server_reload_lower_max_msg_size_without_trim_still_errors)
+{
+  LogProtoServerOptionsStorage new_options;
+  LogProtoServer *proto;
+
+  proto_server_options.super.max_msg_size = 32;
+  proto = log_proto_framed_server_new(
+            log_transport_mock_records_new(
+              "4 abcd", -1,
+              "20 0123456789ABCDEFGHIJ", -1,
+              LTM_EOF),
+            get_inited_proto_server_options());
+  assert_proto_server_fetch(proto, "abcd", -1);
+
+  _reload_options(proto, &new_options, 8, FALSE);
+  assert_proto_server_fetch_failure(proto, LPS_ERROR, "Incoming frame larger than log_msg_size()");
+  log_proto_server_free(proto);
+  log_proto_server_options_destroy(&new_options);
+}
