@@ -360,6 +360,32 @@ _allocate_persist_entry(PersistState *persist_state, const gchar *key, const gch
   return persist_state_alloc_entry(persist_state, key, value_len);
 }
 
+static gboolean
+_value_contains_nul(guint8 type, PyObject *v)
+{
+  const char *buf = NULL;
+  Py_ssize_t len = 0;
+
+  switch (type)
+    {
+    case ENTRY_TYPE_STRING:
+      buf = PyUnicode_AsUTF8AndSize(v, &len);
+      break;
+    case ENTRY_TYPE_BYTES:
+    {
+      char *bytes_buf;
+
+      if (PyBytes_AsStringAndSize(v, &bytes_buf, &len) == 0)
+        buf = bytes_buf;
+      break;
+    }
+    default:
+      return FALSE;
+    }
+
+  return buf && len != (Py_ssize_t) strlen(buf);
+}
+
 static gchar *
 _serialize(guint8 type, PyObject *v)
 {
@@ -374,7 +400,11 @@ _serialize(guint8 type, PyObject *v)
     case ENTRY_TYPE_LONG:
     {
       PyObject *as_str = PyObject_Str(v);
-      g_assert(as_str);
+
+      /* PyObject_Str() fails with ValueError for ints longer than
+       * sys.get_int_max_str_digits() digits; propagate it */
+      if (!as_str)
+        return NULL;
       const gchar *as_c_str;
       py_bytes_or_string_to_string(as_str, &as_c_str);
       gchar *result = g_strdup(as_c_str);
@@ -392,8 +422,35 @@ static gboolean
 _store_entry(PyPersist *self, const gchar *key, guint8 type, PyObject *v)
 {
   gchar *query_key = _build_key(self, key);
+
+  /* entries are stored as NUL-terminated strings, embedded NULs would be cut off */
+  if (_value_contains_nul(type, v))
+    {
+      PyErr_Format(PyExc_ValueError, "Persist value for key '%s' contains a NUL character", key);
+      g_free(query_key);
+      return FALSE;
+    }
+
   gchar *value = _serialize(type, v);
+
+  if (!value)
+    {
+      g_free(query_key);
+      return FALSE;
+    }
+
   gsize value_len = strlen(value) + 1 + sizeof(type);
+
+  if (value_len > persist_state_get_max_value_size())
+    {
+      PyErr_Format(PyExc_ValueError,
+                   "Persist value for key '%s' is too large: %" G_GSIZE_FORMAT " bytes exceeds the per-entry limit of %" G_GSIZE_FORMAT
+                   " bytes",
+                   key, value_len, persist_state_get_max_value_size());
+      g_free(value);
+      g_free(query_key);
+      return FALSE;
+    }
 
   PersistEntryHandle handle = _allocate_persist_entry(self->persist_state, query_key, value, value_len);
   if (!handle)
@@ -474,7 +531,8 @@ _py_persist_type_set(PyObject *o, PyObject *k, PyObject *v)
 
   if (!_store_entry(self, key, type, v))
     {
-      PyErr_SetString(PyExc_IOError, "value could not be stored");
+      if (!PyErr_Occurred())
+        PyErr_SetString(PyExc_IOError, "value could not be stored");
       return -1;
     }
 

@@ -91,6 +91,7 @@ gpointer persist_state_map_entry(PersistState *self, PersistEntryHandle handle);
 void persist_state_unmap_entry(PersistState *self, PersistEntryHandle handle);
 
 PersistEntryHandle persist_state_alloc_entry(PersistState *self, const gchar *persist_name, gsize alloc_size);
+gsize persist_state_get_max_value_size(void);
 PersistEntryHandle persist_state_lookup_entry(PersistState *self, const gchar *persist_name, gsize *size,
                                               guint8 *version);
 gboolean persist_state_entry_exists(PersistState *self, const gchar *persist_name);

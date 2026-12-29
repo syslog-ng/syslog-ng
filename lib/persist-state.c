@@ -514,6 +514,18 @@ _load_v23(PersistState *self, gint version, SerializeArchive *sa)
         {
           PersistEntryHandle new_handle;
 
+          /* a damaged file may hold an entry larger than what fits; skip it
+           * instead of aborting in _alloc_value() */
+          if (len + sizeof(str_len) > persist_state_get_max_value_size())
+            {
+              msg_error("Persistent file format error, value size exceeds the maximum entry size, skipping entry",
+                        evt_tag_str("key", key),
+                        evt_tag_printf("value_size", "%" G_GSIZE_FORMAT, len + sizeof(str_len)));
+              g_free(value);
+              g_free(key);
+              continue;
+            }
+
           /*  add length of the string */
           new_handle = _alloc_value(self, len + sizeof(str_len), FALSE, version);
           gchar *new_block = persist_state_map_entry(self, new_handle);
@@ -631,6 +643,17 @@ _load_v4(PersistState *self, gboolean load_all_entries)
                           g_free(name);
                           msg_error("Persistent file format error, value size extends beyond file");
                           goto free_and_exit;
+                        }
+
+                      /* a damaged file may hold an entry larger than what fits; skip it
+                       * instead of aborting in _alloc_value() */
+                      if (value_size > persist_state_get_max_value_size())
+                        {
+                          msg_error("Persistent file format error, value size exceeds the maximum entry size, skipping entry",
+                                    evt_tag_str("name", name),
+                                    evt_tag_int("value_size", value_size));
+                          g_free(name);
+                          continue;
                         }
 
                       PersistEntryHandle new_handle = _alloc_value(self, value_size, FALSE, value_header->version);
@@ -795,6 +818,13 @@ _map_header_of_entry(PersistState *self, const gchar *persist_name, PersistEntry
 
   return _map_header_of_entry_from_handle(self, *handle);
 
+}
+
+/* the largest value payload persist_state_alloc_entry() can allocate */
+gsize
+persist_state_get_max_value_size(void)
+{
+  return PERSIST_FILE_MAX_ENTRY_SIZE - sizeof(PersistValueHeader);
 }
 
 PersistEntryHandle

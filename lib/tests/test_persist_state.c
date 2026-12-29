@@ -35,6 +35,7 @@
 #include <stdlib.h>
 #include <unistd.h>
 #include <errno.h>
+#include <string.h>
 #include <sys/types.h>
 #include <fcntl.h>
 
@@ -390,6 +391,30 @@ Test(persist_state, test_persist_state_move_entry)
 
   cr_assert_eq(persist_state_lookup_entry(state, "to_be_moved", &size, &version), 0,
                "moved persist entry has not been removed");
+
+  cancel_and_destroy_persist_state(state);
+}
+
+Test(persist_state, test_persist_state_max_value_size_boundary)
+{
+  guint8 version;
+  gsize size;
+
+  /* the entry payload limit is PERSIST_FILE_MAX_ENTRY_SIZE (8448) minus the 8-byte value header */
+  cr_assert_eq(persist_state_get_max_value_size(), 8440);
+
+  PersistState *state = clean_and_create_persist_state_for_test("test_persist_state_max_value_size_boundary.persist");
+  PersistEntryHandle handle = persist_state_alloc_entry(state, "max", persist_state_get_max_value_size());
+  cr_assert_neq(handle, 0, "allocation of a maximum-size entry failed");
+
+  memset(persist_state_map_entry(state, handle), 'v', persist_state_get_max_value_size());
+  persist_state_unmap_entry(state, handle);
+
+  state = restart_persist_state(state);
+
+  handle = persist_state_lookup_entry(state, "max", &size, &version);
+  cr_assert_neq(handle, 0, "maximum-size entry not found after restart");
+  cr_assert_eq(size, persist_state_get_max_value_size(), "wrong size for maximum-size entry");
 
   cancel_and_destroy_persist_state(state);
 }
