@@ -57,6 +57,8 @@ typedef struct _LogProtoFramedServer
   guchar *buffer;
   guint32 buffer_size, buffer_pos, buffer_end;
   guint32 frame_len;
+  /* length of the trimmed message of the current frame, fixed when its header is parsed */
+  guint32 trimmed_len;
   gboolean half_message_in_buffer;
   guint32 fetch_counter;
 
@@ -197,7 +199,7 @@ _adjust_buffer_if_needed(LogProtoFramedServer *self, const gsize minimum_space_r
 static inline gboolean
 _is_trimmed_part_completely_fetched(LogProtoFramedServer *self)
 {
-  return self->buffer_end >= self->frame_len;
+  return self->buffer_end - self->buffer_pos >= self->frame_len;
 }
 
 /* Returns TRUE if successfully finished consuming the data. Otherwise it is not finished, but
@@ -205,25 +207,21 @@ _is_trimmed_part_completely_fetched(LogProtoFramedServer *self)
 static gboolean
 _consume_trimmed_part(LogProtoFramedServer *self, gboolean *may_read, LogProtoStatus *status)
 {
-  /* Since trimming requires a full (buffer sized) message, the consuming
-   * always starts at the beginning of the buffer, with a new read. */
-  g_assert(self->buffer_pos == 0 && self->buffer_end == 0);
+  /* The rest of the frame may already be (partially) in the buffer, followed by other frames. */
+  *status = LPS_SUCCESS;
   self->half_message_in_buffer = FALSE;
 
-  while (1)
+  while (!_is_trimmed_part_completely_fetched(self))
     {
+      self->frame_len -= self->buffer_end - self->buffer_pos;
+      self->buffer_pos = self->buffer_end = 0;
+
       if (!log_proto_framed_server_fetch_data(self, may_read, status))
         return FALSE;
-
-      if (_is_trimmed_part_completely_fetched(self))
-        {
-          self->buffer_pos += self->frame_len;
-          return TRUE;
-        }
-
-      self->frame_len -= self->buffer_end;
-      self->buffer_end = 0;
     }
+
+  self->buffer_pos += self->frame_len;
+  return TRUE;
 }
 
 static void
@@ -234,6 +232,19 @@ _ensure_buffer(LogProtoFramedServer *self)
 
   self->buffer_size = self->super.options->super.init_buffer_size;
   self->buffer = g_malloc(self->buffer_size);
+}
+
+/* The options, and with them max_msg_size, can change under a connection
+ * kept alive across a config reload (see log_proto_server_set_options()),
+ * so the buffer allocated at init_buffer_size may be too small. */
+static void
+_ensure_buffer_space(LogProtoFramedServer *self, guint32 required)
+{
+  if (G_LIKELY(self->buffer_size >= required))
+    return;
+
+  self->buffer_size = MAX(required, (guint32) self->super.options->super.init_buffer_size);
+  self->buffer = g_realloc(self->buffer, self->buffer_size);
 }
 
 static LogProtoFramedServerStateControl
@@ -266,6 +277,7 @@ _on_frame_extract(LogProtoFramedServer *self, LogProtoStatus *status)
     }
 
   self->state = LPFSS_MESSAGE_EXTRACT;
+  guint32 required_space = self->frame_len;
 
   if (self->frame_len > self->super.options->super.max_msg_size)
     {
@@ -274,7 +286,9 @@ _on_frame_extract(LogProtoFramedServer *self, LogProtoStatus *status)
           msg_debug("Incoming frame larger than log_msg_size(), need to trim.",
                     evt_tag_int("log_msg_size", self->super.options->super.max_msg_size),
                     evt_tag_int("frame_length", self->frame_len));
-          self->state = LPFSS_TRIM_MESSAGE_READ;
+          self->trimmed_len = self->super.options->super.max_msg_size;
+          required_space = self->trimmed_len;
+          self->state = LPFSS_TRIM_MESSAGE;
         }
       else
         {
@@ -286,7 +300,8 @@ _on_frame_extract(LogProtoFramedServer *self, LogProtoStatus *status)
         }
     }
 
-  _adjust_buffer_if_needed(self, self->frame_len);
+  _ensure_buffer_space(self, required_space);
+  _adjust_buffer_if_needed(self, required_space);
   return LPFSSCTRL_NEXT_STATE;
 }
 
@@ -303,16 +318,17 @@ _on_trim_message_read(LogProtoFramedServer *self, gboolean *may_read, LogProtoSt
 static LogProtoFramedServerStateControl
 _on_trim_message(LogProtoFramedServer *self, const guchar **msg, gsize *msg_len, LogProtoStatus *status)
 {
-  if (self->buffer_end == self->buffer_size)
+  if (self->buffer_end - self->buffer_pos >= self->trimmed_len)
     {
-      /* The buffer is full */
+      /* The trimmed message is complete; the rest of the frame (and maybe
+       * the next frames) can follow it in the buffer. */
       *msg = &self->buffer[self->buffer_pos];
-      *msg_len = self->buffer_end - self->buffer_pos;
-      self->frame_len -= *msg_len;
+      *msg_len = self->trimmed_len;
+      self->buffer_pos += self->trimmed_len;
+      self->frame_len -= self->trimmed_len;
 
       self->state = LPFSS_CONSUME_TRIMMED;
-      self->half_message_in_buffer = TRUE;
-      self->buffer_pos = self->buffer_end = 0;
+      self->half_message_in_buffer = FALSE;
       *status = LPS_SUCCESS;
       return LPFSSCTRL_RETURN_WITH_STATUS;
     }
