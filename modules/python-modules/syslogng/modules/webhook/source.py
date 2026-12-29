@@ -31,6 +31,7 @@ import threading
 import tornado.web
 import ssl
 import signal
+import hmac
 import json
 from typing import Any
 
@@ -104,13 +105,12 @@ class Handler(tornado.web.RequestHandler):
         if not self.source.auth_token:
             return True
 
-        token = self.request.headers.get("Authorization", "").split(" ")
-        if len(token) != 2:
+        scheme, _, token = self.request.headers.get("Authorization", "").partition(" ")
+        if not token or scheme.lower() != "bearer":
             self.source.logger.debug("Auth failed, missing Authorization header or auth-scheme")
             return False
 
-        token = token[1]
-        return self.source.auth_token == token
+        return hmac.compare_digest(self.source.auth_token.encode("utf-8"), token.encode("utf-8"))
 
     def write_error(self, status_code: int, **kwargs: Any) -> None:
         self.set_status(status_code)
