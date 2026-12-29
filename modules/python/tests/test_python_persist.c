@@ -185,3 +185,125 @@ Test(python_persist, test_python_persist_iter_returns_proper_types)
   _load_code(iter_returns_proper_types);
   persist_state_stop(state);
 };
+
+/* a persist entry carries the value, its NUL terminator and a type byte within the
+ * 8440-byte entry payload limit, so the largest storable string is 8438 characters */
+const gchar *store_max_value = "\
+from _syslogng import Persist\n\
+persist = Persist('persist_name')\n\
+persist['key'] = 'v' * 8438\n\
+assert persist['key'] == 'v' * 8438";
+
+const gchar *assert_max_value = "\
+from _syslogng import Persist\n\
+persist = Persist('persist_name')\n\
+assert persist['key'] == 'v' * 8438";
+
+const gchar *assert_oversized_value_kept_old = "\
+from _syslogng import Persist\n\
+persist = Persist('persist_name')\n\
+assert persist['key'] == 'old'";
+
+Test(python_persist, test_python_persist_max_value_round_trip)
+{
+  PersistState *state = clean_and_create_persist_state_for_test("test-python-max-value-round-trip.persist");
+  cfg->state = state;
+  _load_code(store_max_value);
+  cfg->state = restart_persist_state(state);
+  _load_code(assert_max_value);
+  persist_state_stop(cfg->state);
+};
+
+const gchar *oversized_value_raises = "\
+from _syslogng import Persist\n\
+persist = Persist('persist_name')\n\
+persist['key'] = 'old'\n\
+exception_happened = False\n\
+try:\n\
+    persist['key'] = 'v' * 8439\n\
+except ValueError:\n\
+    exception_happened = True\n\
+assert exception_happened\n\
+assert persist['key'] == 'old'";
+
+Test(python_persist, test_python_persist_oversized_value_raises)
+{
+  PersistState *state = clean_and_create_persist_state_for_test("test-python-oversized-value.persist");
+  cfg->state = state;
+  _load_code(oversized_value_raises);
+  cfg->state = restart_persist_state(state);
+  _load_code(assert_oversized_value_kept_old);
+  persist_state_stop(cfg->state);
+};
+
+/* bytes take the same strlen-based path as strings, so the limit is the same */
+const gchar *store_max_bytes_value = "\
+from _syslogng import Persist\n\
+persist = Persist('persist_name')\n\
+persist['bkey'] = b'v' * 8438\n\
+assert persist['bkey'] == b'v' * 8438";
+
+const gchar *oversized_bytes_raises = "\
+from _syslogng import Persist\n\
+persist = Persist('persist_name')\n\
+exception_happened = False\n\
+try:\n\
+    persist['bkey'] = b'v' * 8439\n\
+except ValueError:\n\
+    exception_happened = True\n\
+assert exception_happened";
+
+Test(python_persist, test_python_persist_oversized_bytes_raises)
+{
+  PersistState *state = clean_and_create_persist_state_for_test("test-python-oversized-bytes.persist");
+  cfg->state = state;
+  _load_code(store_max_bytes_value);
+  _load_code(oversized_bytes_raises);
+  persist_state_stop(state);
+};
+
+/* the limit applies to the serialized value, so a huge int is refused too */
+const gchar *oversized_int_raises = "\
+from _syslogng import Persist\n\
+persist = Persist('persist_name')\n\
+exception_happened = False\n\
+try:\n\
+    persist['ikey'] = 10 ** 9000\n\
+except ValueError:\n\
+    exception_happened = True\n\
+assert exception_happened";
+
+Test(python_persist, test_python_persist_oversized_int_raises)
+{
+  PersistState *state = clean_and_create_persist_state_for_test("test-python-oversized-int.persist");
+  cfg->state = state;
+  _load_code(oversized_int_raises);
+  persist_state_stop(state);
+};
+
+/* values are stored as NUL-terminated strings, embedded NULs would be cut off silently */
+const gchar *nul_value_raises = "\
+from _syslogng import Persist\n\
+persist = Persist('persist_name')\n\
+persist['nulkey'] = 'old'\n\
+exception_happened = False\n\
+try:\n\
+    persist['nulkey'] = b'a\\x00b'\n\
+except ValueError:\n\
+    exception_happened = True\n\
+assert exception_happened\n\
+exception_happened = False\n\
+try:\n\
+    persist['nulkey'] = 'a\\x00b'\n\
+except ValueError:\n\
+    exception_happened = True\n\
+assert exception_happened\n\
+assert persist['nulkey'] == 'old'";
+
+Test(python_persist, test_python_persist_value_with_nul_raises)
+{
+  PersistState *state = clean_and_create_persist_state_for_test("test-python-value-with-nul.persist");
+  cfg->state = state;
+  _load_code(nul_value_raises);
+  persist_state_stop(state);
+};
